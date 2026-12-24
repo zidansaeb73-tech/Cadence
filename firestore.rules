@@ -1,0 +1,517 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Reusable Hardened Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthorizedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'zidansaeb73@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isAuthorizedEmail() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isAuthorizedEmail() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidNumberArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is number);
+    }
+
+    function isValidSubjectList(arr) {
+      return arr is list && arr.size() <= 40 && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        || existsAfter(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function hasValidTimestampsOnCreate(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function hasValidTimestampsOnUpdate(data) {
+      return data.createdAt == existing().createdAt && data.updatedAt == request.time;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.email, 0, 254) &&
+        isBoundedString(data.displayName, 0, 120) &&
+        data.hasCustomPastedCanvas is bool &&
+        isBoundedString(data.habitsPausedSince, 0, 10) &&
+        data.habitsPausedSince.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$') &&
+        isValidStringArray(data.habitPausedDates, 500) &&
+        isValidStringArray(data.dismissedExamIds, 300) &&
+        data.migratedFromLocal is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidModule(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.id, 1, 128) &&
+        isBoundedString(data.name, 1, 160) &&
+        data.targetEcs is number && data.targetEcs >= 0 && data.targetEcs <= 500 &&
+        isBoundedString(data.colorId, 1, 16) &&
+        isValidSubjectList(data.subjects) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.id, 1, 128) &&
+        isBoundedString(data.courseId, 0, 128) &&
+        isBoundedString(data.courseName, 0, 200) &&
+        isBoundedString(data.courseCode, 0, 64) &&
+        isBoundedString(data.title, 1, 300) &&
+        isBoundedString(data.dueAt, 0, 64) &&
+        data.pointsPossible is number && data.pointsPossible >= -1 && data.pointsPossible <= 100000 &&
+        isBoundedString(data.htmlUrl, 0, 500) &&
+        isBoundedString(data.rawDescription, 0, 8000) &&
+        isBoundedString(data.plainDescription, 0, 4000) &&
+        data.hasDescription is bool &&
+        data.submitted is bool &&
+        isBoundedString(data.submittedAt, 0, 64) &&
+        isBoundedString(data.personalNote, 0, 2000) &&
+        data.source in ['canvas', 'preview'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExam(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.id, 1, 128) &&
+        isBoundedString(data.courseCode, 0, 64) &&
+        isBoundedString(data.courseName, 0, 200) &&
+        isBoundedString(data.title, 1, 300) &&
+        isBoundedString(data.dateTime, 0, 64) &&
+        isBoundedString(data.location, 0, 200) &&
+        data.isRetake is bool &&
+        isBoundedString(data.subjectId, 0, 128) &&
+        data.source in ['canvas', 'manual', 'calendar', 'preview'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHabit(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.id, 1, 128) &&
+        isBoundedString(data.name, 1, 120) &&
+        isValidNumberArray(data.days, 7) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHabitLog(data, userId, dateKey) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidDateKey(data.date) &&
+        data.date == dateKey &&
+        isValidStringArray(data.completedHabitIds, 100) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHabitOverride(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isBoundedString(data.habitId, 1, 128) &&
+        isValidDateKey(data.date) &&
+        data.scheduled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMindsetLog(data, userId, dateKey) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidDateKey(data.date) &&
+        data.date == dateKey &&
+        data.energy is number && data.energy >= 1 && data.energy <= 10 &&
+        data.focus is number && data.focus >= 1 && data.focus <= 10 &&
+        data.motivation is number && data.motivation >= 1 && data.motivation <= 10 &&
+        isBoundedString(data.updatedAtIso, 0, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTaskHistory(data, userId) {
+      return data.ownerId is string &&
+        data.ownerId == userId &&
+        isBoundedString(data.id, 1, 128) &&
+        isBoundedString(data.title, 1, 300) &&
+        data.category in ['daily_life', 'study_uni'] &&
+        data.workType in ['', 'study', 'assignment', 'submission', 'test'] &&
+        isBoundedString(data.subjectId, 0, 128) &&
+        isBoundedString(data.notes, 0, 2000) &&
+        isBoundedString(data.completedAt, 0, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------- /users/{userId} (PII Isolated to Owner Only) ----------
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'ownerId', 'email', 'displayName', 'hasCustomPastedCanvas',
+          'habitsPausedSince', 'habitPausedDates', 'dismissedExamIds',
+          'migratedFromLocal', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerId', 'email', 'displayName', 'hasCustomPastedCanvas',
+          'habitsPausedSince', 'habitPausedDates', 'dismissedExamIds',
+          'migratedFromLocal', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming(), userId) &&
+        hasValidTimestampsOnCreate(incoming());
+
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        hasValidTimestampsOnUpdate(incoming()) && (
+          // Action: Update workspace metadata / preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'hasCustomPastedCanvas',
+            'habitsPausedSince', 'habitPausedDates', 'dismissedExamIds',
+            'migratedFromLocal', 'updatedAt'
+          ]) ||
+          // Action: Toggle habit pause state
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'habitsPausedSince', 'habitPausedDates', 'updatedAt'
+          ]) ||
+          // Action: Dismiss exams
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dismissedExamIds', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // ---------- /users/{userId}/modules/{moduleId} ----------
+      match /modules/{moduleId} {
+        allow get: if isOwner(userId) && isValidId(moduleId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(moduleId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'id', 'name', 'targetEcs', 'colorId', 'subjects',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'id', 'name', 'targetEcs', 'colorId', 'subjects',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidModule(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(moduleId) &&
+          isValidModule(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'targetEcs', 'colorId', 'subjects', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(moduleId);
+      }
+
+      // ---------- /users/{userId}/assignments/{assignmentId} ----------
+      match /assignments/{assignmentId} {
+        allow get: if isOwner(userId) && isValidId(assignmentId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(assignmentId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'id', 'courseId', 'courseName', 'courseCode', 'title',
+            'dueAt', 'pointsPossible', 'htmlUrl', 'rawDescription',
+            'plainDescription', 'hasDescription', 'submitted', 'submittedAt',
+            'personalNote', 'source', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'id', 'courseId', 'courseName', 'courseCode', 'title',
+            'dueAt', 'pointsPossible', 'htmlUrl', 'rawDescription',
+            'plainDescription', 'hasDescription', 'submitted', 'submittedAt',
+            'personalNote', 'source', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidAssignment(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(assignmentId) &&
+          isValidAssignment(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            // Action: Toggle submission state
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'submitted', 'submittedAt', 'updatedAt'
+            ]) ||
+            // Action: Edit personal note
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'personalNote', 'updatedAt'
+            ]) ||
+            // Action: Full assignment sync/import update
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'courseId', 'courseName', 'courseCode', 'title', 'dueAt',
+              'pointsPossible', 'htmlUrl', 'rawDescription',
+              'plainDescription', 'hasDescription', 'submitted', 'submittedAt',
+              'personalNote', 'source', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(assignmentId);
+      }
+
+      // ---------- /users/{userId}/exams/{examId} ----------
+      match /exams/{examId} {
+        allow get: if isOwner(userId) && isValidId(examId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(examId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'id', 'courseCode', 'courseName', 'title', 'dateTime',
+            'location', 'isRetake', 'subjectId', 'source', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'id', 'courseCode', 'courseName', 'title', 'dateTime',
+            'location', 'isRetake', 'subjectId', 'source', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidExam(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(examId) &&
+          isValidExam(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'courseCode', 'courseName', 'title', 'dateTime', 'location',
+              'isRetake', 'subjectId', 'source', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(examId);
+      }
+
+      // ---------- /users/{userId}/habits/{habitId} ----------
+      match /habits/{habitId} {
+        allow get: if isOwner(userId) && isValidId(habitId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(habitId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'id', 'name', 'days', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'id', 'name', 'days', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidHabit(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(habitId) &&
+          isValidHabit(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'days', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(habitId);
+      }
+
+      // ---------- /users/{userId}/habitLogs/{dateKey} ----------
+      match /habitLogs/{dateKey} {
+        allow get: if isOwner(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidDateKey(dateKey) &&
+          incoming().keys().hasAll([
+            'ownerId', 'date', 'completedHabitIds', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'date', 'completedHabitIds', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidHabitLog(incoming(), userId, dateKey) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidDateKey(dateKey) &&
+          isValidHabitLog(incoming(), userId, dateKey) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'completedHabitIds', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidDateKey(dateKey);
+      }
+
+      // ---------- /users/{userId}/habitOverrides/{overrideId} ----------
+      match /habitOverrides/{overrideId} {
+        allow get: if isOwner(userId) && isValidId(overrideId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(overrideId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'habitId', 'date', 'scheduled', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'habitId', 'date', 'scheduled', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidHabitOverride(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(overrideId) &&
+          isValidHabitOverride(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'scheduled', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(overrideId);
+      }
+
+      // ---------- /users/{userId}/mindsetLogs/{dateKey} ----------
+      match /mindsetLogs/{dateKey} {
+        allow get: if isOwner(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidDateKey(dateKey) &&
+          incoming().keys().hasAll([
+            'ownerId', 'date', 'energy', 'focus', 'motivation',
+            'updatedAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'date', 'energy', 'focus', 'motivation',
+            'updatedAtIso', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidMindsetLog(incoming(), userId, dateKey) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidDateKey(dateKey) &&
+          isValidMindsetLog(incoming(), userId, dateKey) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'energy', 'focus', 'motivation', 'updatedAtIso', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidDateKey(dateKey);
+      }
+
+      // ---------- /users/{userId}/taskHistory/{entryId} ----------
+      match /taskHistory/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(entryId) &&
+          incoming().keys().hasAll([
+            'ownerId', 'id', 'title', 'category', 'workType', 'subjectId',
+            'notes', 'completedAt', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerId', 'id', 'title', 'category', 'workType', 'subjectId',
+            'notes', 'completedAt', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTaskHistory(incoming(), userId) &&
+          hasValidTimestampsOnCreate(incoming()) &&
+          hasParentUser(userId);
+
+        allow update: if isVerifiedOwner(userId) &&
+          isValidId(entryId) &&
+          isValidTaskHistory(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          hasValidTimestampsOnUpdate(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'workType', 'subjectId', 'notes',
+              'completedAt', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(entryId);
+      }
+    }
+  }
+}

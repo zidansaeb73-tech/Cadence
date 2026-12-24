@@ -1,0 +1,909 @@
+
+Page
+1
+of 39
+Module 2: Smart Environments
+202000960
+MODULE MANUAL
+Module Coordinator (VU)
+Sabari Anbalagan [ s.n.anbalagan@utwente.nl ]
+Module Coordinator (UT)
+Mahboobeh Zangiabady [ m.zangiabady@utwente.nl ]
+Teaching staff
+Andreas Kamilaris, Angelika Mader, Berend Jan van der Zwaag,
+Devota Okonga-Halman, Eddy de Weerd, Edwin Dertien, Eu-
+genio Alberto Dellepiane, Ghayoor Gillani, Marcello A. Gómez-
+Maureira, Pep Canyelles Pericàs, Philippe Tuinman, Rene Sitters,
+Said Dabia, Stefano Piceghello, Thérèse Bergsma
+PREFACE
+Dear students,
+Welcome to Module 2: Smart Environments of Creative Technology.
+This is where you really start developing your technical skills and fundamental knowledge. After
+laying the groundwork in Module 1, you will now dive deeper into the technologies, theories, and
+creative designs that make our daily lives smart and effortless. Over the coming weeks, topics
+related to sensing, communication, data, and intelligence will be discussed that help you shape
+environments around us. These environments are not only indoors, but they could be the world
+itself.
+This module blends creativity, theory, and engineering. You will touch anything from designing
+circuits for sensing and actuating and programming devices that think and communicate, to
+creating interactive visualisations, and strengthen your understanding of the mathematics and
+physics that make it possible. If you do not smell like solder, burnt LEDs, and burning GPUs
+from rendering... Something went wrong ;)
+All these stories come together in the epic quests towards building your smart environments in
+the project. You and your project group will design, implement, and validate your own interactive
+system around a societal or domain theme. So get ready to build, learn, and occasionally curse
+your Arduino. This is where curiosity meets creation.
+Wishing you all the best,
+The teaching staff of M2
+Information, warning and disclaimer: We did our best to make this module manual as ac-
+curate as possible, but to err is human. If there are any discrepancies between this manual,
+Canvas, Osiris, the time schedule or any other source of information, do not make assump-
+tions as to which information is right or wrong. Always contact the module coordinator or a staff
+member in case of information conflict.
+Please contact the appropriate coordinator based on your university affiliation:
+• UT students: Mahboobeh Zangiabady
+• VU students: Sabari Anbalagan
+2
+CONTENTS
+Preface 2
+1 MODULE OVERVIEW 4
+2 MODULE TEAM 11
+3 SMART ENVIRONMENTS LECTURES (1.5 EC) 14
+4 SMART ENVIRONMENTS PROJECT (3 EC) 16
+5 PROGRAMMING & PHYSICAL COMPUTING (2.5 EC) 19
+6 SOUNDS & CIRCUITS (1.5 EC) 22
+7 MATHEMATICS 2 (2.5 EC) 27
+8 INTERACTIVE VISUALISATION (3 EC) 29
+9 PROFESSIONAL DEVELOPMENT (1 EC) 31
+10 PHYSICS BUILD UP (Optional) 34
+References 34
+A Schedules 36
+3
+1 MODULE OVERVIEW
+1.1 Introduction
+The Smart Environments module serves as an introduction to smart technology. During this
+module, the students learn about the properties of smart environments and learn to translate
+a concept of a smart environment into a real working one. They learn various techniques from
+different disciplines that are needed to invent, design, and realise (a prototype of) a smart en-
+vironment.
+“Smart environments” is a vision of computing in the 21st century. Advances in computer and
+chip technology enable the development of small and cheap computing devices. Traditional
+computing puts a user behind a computer typing or dictating commands explicitly. Examples
+are personal computers, tablets, or smartphones. In smart environments, traditional computers
+are replaced by a network of many small computing devices that disappear in the background.
+The computer isn’t visible anymore, yet is always there. Together, all these connected devices
+form an environment that reacts to its occupants without ever being given explicit commands.
+The environment has become smart. Because all smart devices are connected in a network
+that in principle spans the whole world (and beyond!), the new fashionable name for smart
+environments is “The Internet of Things”.
+This manual provides an overview of the activities of the module. The parts within this module
+are described, the learning objectives listed in detail and the examination is explained.
+� The workload in Module 2 is higher than in Module 1
+Module 1 is the broad introduction to Creative Technology, but Module 2 is where you
+actually start building your fundamental knowledge and technical skills. Therefore, we
+strongly suggest that you not fall behind and plan: dedicate time to every course per
+week, regardless of how much you like or dislike specific courses. If you need support
+with your weekly planning, pleas approach the super advisor timely (sooner rather than
+later).
+1.2 Study Units & Course Overview
+The module Smart Environments consists of four study units: Smart Environments Core (SE
+Core, 7 EC), Introduction to Engineering (ItE, 4 EC), Interactive Visualisation (IV, 3 EC) and
+Professional Development (ProfDev, 1 EC).
+The core of the module, SE Core consists of three courses: Smart Environments Lectures (1.5
+4
+EC), Programming & Physical Computing (2.5 EC) and Smart Environments Project (3 EC).
+Together, they are the introduction to the smart and wireless technologies that enable smart
+environments.
+To understand and apply the fundamental knowledge behind smart technologies, a solid under-
+standing of the underlying physics and mathematics is necessary. Introduction to Engineering
+gives this foundation. ItE has two courses, Sounds & Circuits (1.5 EC) and Mathematics 2 (2.5
+EC).
+Interactive Visualisation (3 EC) aims to develop the practical skills for modelling and designing
+polygonal 3D objects for visualisation purposes. The goal is to create such objects and put them
+to use in a scriptable interactive environment.
+And finally, Professional Development (1 EC) teaches to be a CreaTe professional in a multi-
+cultural, ever-changing society and professional field.
+� What are these ECs you talk about?
+EC stands for European Credit, part of the European Credit Transfer System (ECTS).
+According to Dutch law, one credit (EC) represents 28 hours of full-time study. This
+includes attending lectures, completing homework, preparing for exams, participating in
+lab sessions, and other related activities.
+Does this mean that once you hit the suggested hours per course, you did enough? Short
+answer, NO. The listed course ECs are an average per student; the Smart Environments
+module is a delicate balance of different skills that add up to approximately 15 EC, but
+you (personally) might need to shuffle around with ECs per course.
+For example: if you struggle with the technical component but find the design component
+easier, you might spend more than the ‘assigned‘ ECs on the technical part and fewer
+on the design part.
+1.3 Attendance
+As a general rule of thumb, attendance is mandatory during the lectures, tutorials, and project
+work. Some specific rules:
+• All classes have a mandatory attendance; students must be either on-campus or online1.
+• Deadlines are firm; submissions after a deadline are not taken into account and consid-
+ered invalid in most cases. In some instances, additional penalties may apply (e.g., point
+reduction).
+• Dates for tests and resits are fixed and apply to everyone. A missed test or resit cannot
+be redone. Individual requests for alternative dates or extra resits must be submitted to
+the Examination Board of CreaTe.
+However, accidents, illness or other mishaps happen we understand that you might miss a class
+or deadline. If this happens, contact the lecturer and module coordinator as soon as possible,
+1Not every class offers a hybrid option. In this case, physical attendance is required
+5
+preferably before the actual class or deadline. If there are clear and compelling reasons, we
+will try to find a solution.
+� Traveling around the Christmas Holiday
+As Module 2 overlaps with the Christmas holiday, we often hear students want to travel
+earlier or return later for financial reasons. Naturally, we are understanding of this when
+it comes to lectures. However, please note that this is not a valid reason for missing
+deadlines, deliverables, or exams.
+1.4 Code of Collaboration
+Many components of Module 2 are conducted in pairs or groups. We attempt to create groups
+with overlap, so that you can also more easily transfer knowledge between different courses
+for a project and do not need a zillion different chat groups. Therefore, we expect students to
+follow a basic (respectful) code:
+• Inform your group of absence: Outside of informing your teachers, do not forget to tell
+your fellow students on time. Expectation management is an important aspect of commu-
+nication, and this is a basic example of it.
+• Contribute equally to assignments: Every pair or group member is expected to con-
+tribute equally to an assignment or project. Contribution may come in many forms, so
+play to each other’s strengths. Also see Free Riding under Section 1.7: Fraud.
+• Meet deadlines set by groups/pairs: Once your pair or group starts setting deadlines for
+deliverables, meet these deadlines; don’t work on them last minute at the risk of missing
+them. If you are stuck or cannot meet a deadline, communicate this on time.
+• Treat each other with respect: It is important to stay respectful. You may perceive
+another student to be less fast with one task, but they might be able to compensate for
+this elsewhere.
+In short, never forget to be a team player.
+� Green, Yellow, & Red Card System
+An important aspect of group work is to hold each other accountable. Therefore, some
+courses may implement a Card system. If this is the case, this is either explicitly men-
+tioned in the module manual, a course-specific manual, or in the slides of a course.
+This often includes issuing yellow cards for insufficient contribution and green cards for
+exceptional effort. A multitude of yellow cards may result in a red card and a mandatory
+repair assignment.
+1.5 Intended Learning Outcomes
+Every module has learning goals and this module is no exception. Further on in this manual
+the specific learning goals of the courses in the module are described in detail. The general
+6
+learning objectives of the module as a whole are the following.
+Generic Skills
+Generic skills are skills that are not only applicable to smart environments or creative technology,
+but can be applied to other fields as well.
+The generic skills that are taught in this module are in three domains:
+• Collaboration: Students must be able to work in a team and be able to deal with problems
+that occur within a team in a professional manner.
+• Communication: Students must be able to communicate about their work in writing and
+by giving a (verbal) presentation.
+• Project management: The project is a first time for students to participate in a project
+using a structured and phased approach. The module provides an introduction to the
+Creative Technology Design Method.
+Domain-specific Skills and Knowledge
+The domain-specific skills are skills that are not applicable to all fields of science, but are specif-
+ically related to this field. In this module the domain specific skills include analysis, design and
+implementation.
+• Analysis: Students must be able to analyse a problem.
+• Design: Students must be able to make (parts of) a design of a solution for a given
+problem.
+• Implementation: Students must be able to build a system according to a design.
+• Knowledge: Students must have sufficient background knowledge to be able to make
+good choices for methods and techniques, and to be able to place their own work in
+context.
+• Mathematics and Physics: Students must be able to translate a problem into a mathe-
+matical description, applying basic physical laws, and to solve it using a number of math-
+ematical methods and techniques.
+At the end of this module, the student is able to:
+• Design and realize interactive programs for both screen-oriented and embedded applica-
+tions
+• Use theory about smart environments to build parts of working distributed applications
+• Work with the physical side of creative technology (electric hardware in the form of electric
+circuits and electronics); operationalize the mathematics of this module in real physical
+systems and settings which are related to sound/music and electric circuits.
+7
+• Use theory about embedded systems to build working applications and systems
+• Work with functions, derivatives and integrals, and use these mathematical tools in real-
+life applications
+• Understand mathematical concepts for modeling systems and use these to design and
+realize creative applications
+• Create interactive 3D environments for visualization purposes by learning polygonal 3D
+modeling and animating them in a game engine
+• Realize project objectives in a team and reflect on one’s own role in a team
+• Present (partial) results of a project, both oral and on paper
+• Manage a project in a structured and transferable manner
+1.6 Pass/Fail Regulation
+To pass the module, all study units must be sufficient, meaning the final grades for Smart En-
+vironments Core, Introduction to Engineering, and Interactive Visualisation must be ≥ 5.5, as
+well as a Pass for Professional Development. Under TOM 2.0, any of these module parts can
+be redone in later years. Module parts with a sufficient grade stay valid indefinitely. Below,
+individual study components are listed, if applicable.
+Introduction to Engineering
+The final grade is the weighted average of its courses (60% Math2 and 40% S&C) and the grade
+is rounded to the nearest half, except for 5.5. When the weighted average of these two courses
+is at ≥ 5.5 and you got ≥ 5.0 in both Math2 and S&C, then you have passed Introduction to
+Engineering.
+1.7 Fraud
+Generative AI (e.g., ChatGPT)
+With the increasing use of (generative) AI in the world, it becomes increasingly important to set
+boundaries and expectations for transparency when using AI. As such, we follow the University
+of Twente’s stance regarding the use and documentation of the use of Generative AI [1], espe-
+cially as listed in the document Use of AI in Education at the University of Twente. Generally,
+consider the following rules:
+• You may use AI to improve writing (e.g., spelling, grammar, phrasing).
+• You may NOT use AI for anything else (e.g., code generation, image generation, literature
+summarization).
+8
+� The use of (generative) AI in different courses
+While we consider the above rule to be generally applicable to Module 2, the use of AI is
+different per course in the module. As such, every course will have a dedicated section
+on the use of AI. If nothing is listed for a specific course, they use the general Module 2
+rules.
+However, any use of AI must always be disclosed. Therefore, when any form of AI is used,
+the use of these tools should be included in the appendix (list of all the tools that were used
+during the work). The following sentence should be used at the start of the appendix:
+”During the preparation of this work the author(s) used [NAME TOOL / SERVICE] in
+order to [REASON]. After using this tool/service, the author(s) reviewed and edited
+the content as needed and take(s) full responsibility for the content of the work.”
+If there is nothing to disclose, a statement must still be included that no AI was used:
+”During the preparation of this work the author(s) used no artificial intelligence tools.”
+Plagiarism
+One important type of academic misconduct is plagiarism: using someone else’s work or your
+own previous work without a proper citation. Please note that a plagiarism checker may be
+applied before assessing reports.
+Plagiarism includes, but is not limited to:
+• Using (parts of) other people’s work (original terms, ideas, results or conclusions, illustra-
+tions) and presenting this as one’s own work; if parts of another text (printed or digital) are
+used without attribution (and even if small changes are made), plagiarism has occurred
+• Using visual or audio material, test results, designs, software and program codes without
+attribution and thereby presenting this as one’s own original work
+• Using verbatim citations without attribution or a clear indication (by, for example, omitting
+quotation marks, indentation, leaving white space) and thereby creating the false impres-
+sion that (part of) these citations are one’s own original work
+• Citing literature that one has not read oneself (for example, using references taken from
+somebody else’s work)
+• Using texts that have been written in collaboration with others without explicitly mentioning
+this
+• Submitting work that has already been published in whole or in part elsewhere (e.g. work
+from other courses or educational programmes), without reference to the original work
+(self-plagiarism)
+• ‘Free-riding’; i.e. not contributing equally to a group assignment
+9
+� Plagiarism check in Canvas
+Most of your submissions in Canvas go through SimCheck (an automatic plagiarism
+checker). This generates a report for your teacher, detailing the percentage of over-
+lap with existing work in their database and outlining which sections are affected. You
+can find more information about SimCheck on the University of Twente’s website.
+Possible consequences
+Fraud and the consequences of being suspected of fraud are explained in the “Rules and Guide-
+lines of the University of Twente’s EEMCS Examination Board, CreaTe & I-Tech Subcommit-
+tee”. Consequences may be severe, such as exclusion from the study programme for a period
+of time. The examination board handles every case of suspected fraud.
+10
+2 MODULE TEAM
+Legend of colours for responsible teachers
+University of Twente Vrije Universiteit Amsterdam Both
+Note that the institutes listed in the bubbles are home institutes, not their teaching side.
+Module Coordination
+Mahboobeh Zangiabady
+University of Twente
+m.zangiabady@utwente.nl
+Lecturer
+Sabari Anbalagan
+University of Twente
+s.n.anbalagan@utwente.nl
+Lecturer
+Smart Environments Lectures & Projects
+Berend-Jan van der Zwaag
+University of Twente
+b.j.vanderzwaag@utwente.nl
+Assistant Professor
+Andreas Kamilaris
+University of Twente
+a.kamilaris@utwente.nl
+Associate Professor
+Sabari Anbalagan
+University of Twente
+s.n.anbalagan@utwente.nl
+Lecturer
+11
+Programming & Physical Computing
+Edwin Dertien
+University of Twente
+e.dertien@utwente.nl
+Assistant Professor
+Angelika Mader
+University of Twente
+a.h.mader@utwente.nl
+Associate Professor
+Ghayoor Gillani
+University of Twente
+s.ghayoor.gillani@utwente.nl
+Assistant Professor
+Sounds & Circuits
+Erik Faber
+University of Twente
+e.j.faber@utwente.nl
+Lecturer
+Pep Canyelles Pericàs
+University of Twente
+j.canyellespericas@utwente.nl
+Assistant Professor
+Interactive Visualisation
+Marcello A. Gómez-Maureira
+University of Twente
+m.a.gomezmaureira@utwente.nl
+Assistant Professor
+12
+Mathematics 2
+Eugenio Alberto Dellepiane
+University of Twente
+e.dellepiane@utwente.nl
+Researcher
+Stefano Piceghello
+University of Twente
+s.piceghello@utwente.nl
+Lecturer
+Eddy de Weerd
+University of Twente
+e.l.deweerd@utwente.nl
+Researcher
+Rene Sitters
+Vrije Universiteit Amsterdam
+r.a.sitters@vu.nl
+Associate Professor
+Said Dabia
+Vrije Universiteit Amsterdam
+s.dabia@vu.nl
+Associate Professor
+Professional Development
+Devota Okonga-Halman
+University of Twente
+d.s.okonga-halman@utwente.nl
+Mentor
+Philippe Tuinman
+University of Twente
+p.tuinman@utwente.nl
+Coordinator & Mentor
+13
+3 SMART ENVIRONMENTS LECTURES (1.5 EC)
+3.1 Description
+The Smart Environments Lectures give an introduction to smart technology, environments and
+applications. It shows how developments in computer and sensor technology have led to smart
+systems. These systems, as found in e.g., ambient intelligence, urban sensing, Internet of
+Things and wireless sensor networks, are networks of embedded computers, smart mobile
+phones and smart sensors that offer new and innovative services deemed impossible with tra-
+ditional computers. The five main characteristics of typical smart environments (autonomous,
+context-aware, distributed, implicit interaction and intelligent) will be discussed. The Smart En-
+vironments lecture series consists of lectures and videos on concepts, theories and history on
+the subject of smart environments.
+3.2 Intended Learning Objectives
+3.3 Assessment and regulations
+The grade for Smart Environments Lectures is based on a digital, multiple-choice exam (and its
+resit twin) consisting of 45 questions related to the content of different weeks. These questions
+will test both your knowledge of terminology and your ability to relate and apply various concepts
+of ubiquitous computing.
+A practice exam will be provided on Remindo for you to test yourself against. Note that the
+questions in this exam will always be the same.
+3.4 Use of (Generative) AI
+The use of AI is not allowed in this course. Using AI for summarising or getting more information
+might result in hallucinated answers or different terminology than what we use in the course.
+3.5 Study Materials
+This course uses a combination of a book and related literature. The fundamentals are based
+on the following book:
+14
+Poslad, S., 2009. Ubiquitous computing: Smart devices, environments and interactions.
+John Wiley & Sons. ISBN 978-0-47-003560-3, DOI: 10.1002/9780470779446
+However, we do not expect you to buy or own this book. The lectures and slides contain all
+the information you need to know for your exam. You can find more information in the course
+manual of the Smart Environment Lectures & Project.
+15
+4 SMART ENVIRONMENTS PROJECT (3 EC)
+4.1 Description
+In the Smart Environments Project, all parts of Module 2 come together. Students are expected
+to use the knowledge and skills acquired from the courses of the module to collaboratively de-
+velop a smart environment aligned with the principles of ubiquitous computing. The students are
+expected to form teams, working together in groups of 6 people, in order to invent, design, de-
+velop and validate a smart environment. Each year, a different theme is selected for the projects.
+This year’s theme concerns wildlife monitoring. The teams are expected to design, build and
+demonstrate the prototype they make for a smart environment that relates to the theme. The
+grade is based on a number of different criteria: quality of the intermediate presentation and
+of the final documentation, novelty, complexity, correctness, validation and effectiveness of the
+final demonstration, etc. The Creative Technology Design Method is integral part of the project
+and consists of researching this year’s theme and writing a design document [2].
+Table 4.1: Overview of the deliverables for the Smart Environments Project
+Deliverable Percentage/Points
+4th-week Presentation 10%
+6th-week ”Prove me that it works” challenge 10%
+Final Documentation 40%
+Final Demonstration 40%
+Rewards/Penalties
+Yellow card -1 point
+Red card Fail
+Green card +1 point (1 person)
+Missed chapter deadline -0.5 for team per occurrence*
+* Subtracted from final documentation grade.
+16
+4.2 Intended Learning Objectives
+The project embraces all learning objectives of the module, offering an opportunity for the stu-
+dents to apply the knowledge acquired during the module in a real-world challenge under a
+team-based collaborative environment
+4.3 Assessment and regulations
+The grade is based on a number of criteria: novelty of the idea, compliance to five smart envi-
+ronments characteristics, structured approach, overall complexity, balanced participation by all
+team members, as well as quality and demonstration of the prototype. This is all documented
+in the report and the working prototype is shown and demonstrated during the demo market.
+There is no resit, but in case of a grade < 5.5, the group may get an opportunity to repair the
+project, if that is feasible within a limited amount of time. As with any supplementary assignment,
+the team is admitted to the repair if the grade is at least 5.0.
+An overview of the deliverables and grading scheme can be found in Table 4.1. The exact
+requirements for the project can be found in the manual for the Smart Environments Lectures
+& Project on Canvas.
+4.4 Use of (Generative) AI
+• You may use AI to:
+– improve your writing (e.g., spelling, grammar, phrasing).
+– help debug written code (e.g., asking for feedback on written code).
+– generate relevant visual aids or images
+– achieve recognition and classification in the project1
+• You may NOT use AI to generate new code, summarise literature, or create original
+content beyond the areas above At the UTwente terminology, this can be considered
+Level 2 (AI-assisted work - co-creation with clear disclosure).
+4.5 Study Materials
+4.5.1 Required
+Mader, A. & Eggink, W. (2014). A Design Process for Creative Technology. In Proceedings
+of the 16th International Conference on Engineering and Product Design Education (E&PDE
+2014) (pp. 568–573). The Design Society: Bristol, UK. ISBN: 978-1-904670-56-8. [2]
+1More on this in the manual of Smart Environments Lectures & Project under Week 4: Artificial Intelligence
+and the accompanying lecture.
+17
+Arduino Start Kit [Toolkit]: This is the same toolkit required for P&PC. Additional sensors
+are available for use in the project, but the details of this can be found in the manual for the
+Smart Environments Lectures & Project on Canvas.
+18
+5 PROGRAMMING & PHYSICAL COMPUTING (2.5 EC)
+5.1 Description
+Programming and Physical Computing aims to equip the students with tools for programming
+interactive applications using input from the physical world. The course is divided into two
+parts. In the first part, programming using the “Processing” environment is extended by the
+ability to use images and text and an extension of object-oriented concepts. In the second part
+an introduction into programming with an embedded microcontroller platform (Arduino) is given.
+The used toolchain, communication, input, output and the use of libraries is explained. Also, the
+connection with processing is dealt with, necessary for making interaction between the physical
+world (through Arduino) and screen applications (Processing).
+Table 5.1: Overview of the final grade components for Programming & Physical Computing
+Component Points
+Starting points 10
+1 written exam 40
+7 assignments 14
+1 end assignment 36
+Total points 100
+Final grade total points/10
+Percentages of final grade
+1 written exam 44%
+7 assignments 16%
+1 end assignment 40%
+19
+5.2 Prerequisites
+The Processing basics as taught in Module 1 of Creative Technology should be understood.
+5.3 Intended Learning Objectives
+After completing this course, students will be able to
+• Understand the basics of physical computing
+• Build interactive systems using physical input and output
+• Load, display, and manipulate images for animation and interaction purposes
+• Apply advanced object-oriented programming concepts, including inheritance, polymor-
+phism, and overloading, to design and implement interactive programs
+• Integrate screen applications (Processing) and physical input and output (Arduino) to cre-
+ate meaningful animations and interactions
+5.4 Assessment and regulations
+The assessment consists of several assignments and a written exam. The student gets points
+for all parts with a maximum of 100; the final grade is the number of points divided by 10,
+rounded to one decimal. This information is also given in Table 5.1.
+5.5 Use of (Generative) AI
+Level 2 – AI-assisted work (co-creation with clear disclosure)
+Use AI to find examples, get exercises, have explanations to improve your understanding. The
+code you deliver, however, must be written by yourself and you must be able to explain each
+detail (the latter holds also for code your team partner wrote or any other source you used).
+5.6 Study Materials
+5.6.1 Required
+Shiffman, D., 2008. Learning Processing: A Beginner’s Guide to Programming Images,
+Animation, and Interaction. Morgan Kaufmann. ISBN 978-0-12-373602-4 [3]
+Arduino Start Kit [Toolkit]: This kit can be bought for a student-friendly price at the STORES
+(located in Educafe, Zilverling, open during lunch break), it is called the ‘Stores CreaTe
+Arduino kit (protokit)’ and costs EURO 32,- The kit is obligatory course material. Note that
+you will need this also for projects in the module(s) to come.
+20
+� Already own an Arduino (Starter Kit) or cannot find it at the STORES?
+You are free to buy or bring your own from elsewhere. Most electronic distributor com-
+panies internationally (adafruit, sparkfun, farnell, rs-components, reichelt) and locally
+(bol.com, conrad.nl, kiwi-electronics, antratek, eztronics, elektor) sell Arduino starter kits.
+However, the price and contents of the version sold by the STORES makes it a good deal.
+If you already have an Arduino board and components, you can check the list quick-
+referenceV1.2.pdf to check you have the parts necessary for the course.
+5.6.2 Recommended
+Igoe, T., 2011. Making Things Talk. Maker Media. ISBN 978-1-44-939243-7 [4]
+21
+6 SOUNDS & CIRCUITS (1.5 EC)
+6.1 Description
+Sounds Circuits gives an introduction to (1) sound engineering, digital music and signal Analysis
+in engineering and (2) electrical circuits.
+Sounds
+In part 1 (Sounds), the relationship between signal mathematics and music tones from (ana-
+logue and digital) musical instruments will be shown via descriptions, manipulations, analysis
+and synthesis of sound signals. In particular, we will look into decomposing complex signals
+into a combination of sine waves, following Fourier’theory on fundamental frequency analysis.
+Also, graphical representations of signals in the time domain (oscilloscope) and the frequency
+domain (frequency spectra using spectrum analysers) will be introduced. The theory will be
+strongly connected to several basic functions and applications experimented with in Audac-
+ity, an audio editor and recorder software. Laboratory sessions using professional equipment
+(function generator, oscilloscope) on spectral analysis of signals is part of the course.
+Circuits
+Part 2 (Circuits) will be a follow-up to the initial theory on electric circuits of module 1. In module
+1 (Intro to CreaTe 2), physical quantities in the electrical domain (charge, voltage, current) were
+introduced. This was together with elements in electric circuits (voltage source, current source
+and resistor) and some of the basic laws (Ohm’s law and both Kirchhoff’s laws) for circuit anal-
+ysis. In the circuits part of Sounds & Circuits this will be extended with introducing the elements
+capacitor and inductor. It also provides a first introduction to DC (static) and AC (dynamic) elec-
+tric circuit (network) theory. This goes hand in hand by studying the current-voltage behaviour
+of the three passive elements: resistor, capacitor and inductor. Special attention will be paid
+to integration and differentiating actions encountered in these current-voltage behaviors. This
+will be accompanied by the second lab session of the course in which these current voltage
+relationships in capacitors and inductors will be closely studied, also in an electronic lab setting.
+The course serves multiple purposes: to introduce students in an early phase with the physical
+side of creative technology (hardware in the form of electric circuits and electronics); opera-
+tionalise the mathematics of this module in real physical systems and settings; provide both
+a theoretical and practical base for the physical systems course in module 3 and the Sound
+Engineering course in module 8.
+22
+6.2 Prerequisites
+The initial theory on electric circuits of module 1 (Intro to CreaTe 2) counts as a prerequisite
+and can be considered prior knowledge, along with basic algebra from mathematics.
+This can be summarised in the following learning goals:
+Students know from module one the following items, quantities, laws and relations and can
+apply these in the analysis of Direct Current (DC) electric circuits with constant (static) signals:
+• Quantities and signals: voltage V, current I, charge q
+• Resistors: the element resistor, resistors in series and parallel, rules for simplifying series
+and parallel resistive circuits
+• Sources: ideal voltage source
+• Laws: Ohm’s law, Kirchhoff’s voltage (KVL) and current law (KCL)
+• Application of voltage division and KVL: the voltage divider.
+Furthermore, students are familiar with the internal operation (schematic) of the NE555 timer
+IC and how it can be interfaced to obtain astable, monostable or bistable multivibrators.
+The relevant information (slides and topics) can be found in the S&C prior knowledge module
+on Canvas.
+6.3 Intended Learning Objectives
+This course has 6 learning goals. The first three belong to the Sounds part (part 1) and the
+second three belong to the Circuits part (part 2).
+At the end of this course,
+Part 1: Sounds
+1. Students know the important terms and communication standards in sound engineering
+and know the basic operations of 4 ways of sound synthesis:
+a. Important terms in sound engineering: pitch, fundamental frequency, tone, volume,
+delay, timbre or colour of an instrument, higher harmonics.
+b. Important standards: a musical score and the MIDI protocol for transfer of instrumen-
+tal data.
+c. Understanding four methods for synthesising sounds: additive (Fourier) synthesis,
+waveform synthesis, physical modelling synthesis and subtractive synthesis (using
+filters). Furthermore, students should know the pros and cons of each method.
+23
+d. Understand the basic operation of two ideal filter configurations as encountered in
+subtractive synthesis: high pass filter (HPF) and low pass filter (LPF), and the termi-
+nology used in those filters: pass band, stop band, cut-off frequency.
+2. Students know that real physical signals have an amplitude decaying in time (envelope
+function), where:
+a. The mathematical description is
+s(t) = e(t) p(t),
+where p(t) is the periodic function and e(t) is the (amplitude) envelope function de-
+caying in time (only linear and exponential functions are considered).
+b. Envelope functions can be divided into four intervals in time via the ADSR parame-
+ters.
+3. Students can apply the following basics of mathematical modelling in sound engineering:
+a. A qualitative understanding of the Fourier series and its parameters in physical sig-
+nals.
+b. The ability to interpret or construct the graphical visualization of sound signals in the
+time domain (via an oscilloscope), in the frequency domain (via a frequency spec-
+trum), or in a combination of the domains (via a spectrogram).
+c. Analyze the basic periodic waveforms (sine, triangle, square, sawtooth) in both the
+time domain and the frequency domain via a lab session.
+Part 2: Circuits
+4. Students can operationalize the skills learned in mathematics in a physical setting of elec-
+trical circuits:
+a. Differentiate various periodic waveforms in inductors and capacitors.
+b. Integrate various periodic waveforms in inductors and capacitors.
+c. Analyze the i–v behavior of capacitors and inductors in practical settings (lab ses-
+sion).
+5. Students know the following items, quantities, laws and relations and can apply these in
+the analysis of DC electric circuits:
+a. Power and how power can be calculated.
+b. Application of voltage dividers in various settings (including as interface circuitry con-
+nected to an Arduino).
+6. Students know the full process of doing a scientific laboratory experiment and can apply
+this knowledge in the three stages of
+a. Preparation. Students can perform a theoretical analysis of a scientific experiment
+and formulate a hypothesis
+b. Execution. Execute a laboratory experiment using electrical equipment such as a
+function generator and an oscilloscope.
+c. Reporting. Report on a laboratory experiment by means of a lab report which has
+the following sections: goal, theory + hypothesis, method, results & discussion, and
+conclusion
+24
+6.4 Assessment and regulations
+Table 6.1: Overview of the final grade components for Sounds & Circuits
+Component Description Weight EC Minimum grade
+TEST 1.1 S&C Tests + Assignments 60% 0.9 5.0
+TEST 1.2 S&C Labs 40% 0.6 5.0
+Sounds & Circuits (40% of Introduction to Engineering) has 2 test entries in Osiris, which are
+listed in Table 6.1. These two test entries, Test 1.1 and Test 1.2, are explained below.
+Test 1.1 Test 1.1 is constituted from 2 written subtests and counts for 60% of the Sounds &
+Circuits grade. The subtests have equal weight.
+• The average of the two subtests should be at least a 5.0.
+• The minimum for each subtest is a 4.0.
+• For each individual subtest there will be a separate resit opportunity.
+Furthermore, the assignments for the course have also been integrated within Test 1.1. They
+have been reduced to 3 assignments, of which the first one is mandatory and the other two are
+bonus assignments:
+Assignment 1: Practical work in Audacity, a software audio editor and recorder. This assign-
+ment is mandatory and needs to be completed with a Pass.
+Assignment 2: Theory questions on the Sounds part. This assignment is optional. Upon
+successful completion (signing off) it leads to a +0.5 point bonus on top of the
+grade of subtest 1.
+Assignment 3: Theory questions on the Circuits part. This assignment is also optional. Upon
+successful completion (signing off) it leads to a +0.5 point bonus on top of the
+grade of subtest 2.
+Test 1.2 Test 1.2 is constituted from 2 lab sessions, which are graded via a lab report. Each
+lab session has equal weight. Test 1.2 counts for 40% of the Sounds & Circuits grade.
+• The average of the 2 lab sessions should be at least a 5.0.
+• The minimum for each individual lab report is a 4.0.
+Assignments and lab sessions have to be made in groups. The group size and other important
+features of the groups will be explained in the kick-off slides.
+25
+Final grade for Sounds & Circuits The final grade for Sounds & Circuits is the weighted
+average of the 2 tests:
+Gf inal = 0.6 · T1.1 + 0.4 · T1.2.
+This final grade should be ≥ 5.0 for it to be averaged with the Mathematics 2 final grade.
+6.4.1 Use of (Generative) AI
+For this course the following level of (gen)AI use applies:
+• Level 0 – No AI use permitted.
+Students are expected to formulate their own answers in the assignments and in the lab ses-
+sions.
+6.4.2 Study Materials
+Required
+• Storey, N. (2017). Electronics: A Systems Approach. Pearson Education. ISBN-10:
+1292114061, ISBN-13: 978-0-47-003560-3.
+26
+7 MATHEMATICS 2 (2.5 EC)
+7.1 Description
+In Mathematics 2, two fundamental concepts of analysis are studied: differentiation and inte-
+gration.
+The course starts with an introduction to functions of one variable, and a recap of trigonometry
+and of solving trigonometric equations. Basic skills like the transformation of functions and graph
+sketching will be developed too. Standard functions like polynomials, trigonometric, exponential
+and logarithmic functions will be dealt with in detail.
+Then, we will focus on differentiation, a topic which is important since it gives the tools to de-
+scribe the rate of change of functions with respect to time, space or some other variable. To
+develop a methodological understanding, the formal definition of the derivative will also be in-
+troduced. In standard situations, differentiation rules can be applied to find the derivative of
+a function and we will practise how to apply them. Derivatives will be used to describe the
+behaviour of a function, including finding its extreme values.
+Finally, the course introduces indefinite and definite integrals. The second one arises from Rie-
+mann sums and can be defined as a limit of such sums. For practical computations we use the
+Fundamental Theorem of Calculus, which gives a relation between differentiation and integra-
+tion. Two major methods for calculating integrals will be presented: the method of substitution
+and the method of integration by parts, together with some other practical techniques, including
+partial fraction decomposition. It turns out that calculating integrals is much more complicated
+than calculating derivatives, and in some cases, it is not possible to give an antiderivative in an
+analytical form. Integration skills are trained by doing lots of exercises during the course.
+7.2 Prerequisites
+Mathematics 2 assumes the knowledge and skills that are taught in Mathematics 1. Candidates
+who have failed mathematics in Module 1 are allowed to take Mathematics 2, but might have to
+work harder than the estimated average time to be able to pass the course.
+27
+7.3 Assessment and regulations
+Mathematics 2 is examined using three written midterm tests. For each midterm, there will be
+a corresponding resit. In principle, the following rule applies to Mathematics 2: All midterm
+tests must have a mark of 5.0 or higher and the final grade for Math2 must be a 5.5 or
+higher (please see blue box for compensation rules). The final grade is calculated by taking
+the average of the three midterm tests. If a midterm test is retaken, the maximum mark of the
+midterm test and its corresponding resit counts.
+� Compensating Math2 with S&C
+If all your midterm grades are at least 5.0, you may use your S&C grade to compen-
+sate for your grade. The grade for Introduction to Engineering is the weighted average
+of its courses (60% Math2 and 40% S&C). When the weighted average of these two
+courses is at least a 5.5 and you got at least a 5.0 in both, then you passed Introduction
+to Engineering.
+For example: A 5.0 for Math2 can be compensated with a 6.3 or more for S&C to pass
+Introduction to Engineering.
+The use of electronic devices (including calculators) or personal notes is not allowed during the
+assessment.
+7.4 Use of (Generative) AI
+Guidelines for generative AI during the assessment do not apply, since all electronic devices
+and notes are banned during the written tests. The use of generative AI as a preparation tool
+is strongly discouraged.
+7.5 Study Materials
+7.5.1 Required
+Thomas, G., 2010. Thomas’ Calculus, Early Transcendentals (University of Twente Edition)
+Pearson Education. ISBN 978-1-78-449813-9 [5]
+28
+8 INTERACTIVE VISUALISATION (3 EC)
+8.1 Description
+Virtual worlds and immersive simulations empower users to experience and explore through
+interactivity. The Interactive Visualisation (IV) course introduces students to the tools and skills
+for creating interactive content.
+The course consists of lectorials with both theoretical lectures and practical work components.
+Students complete a series of assignments to ensure that the course content is understood and
+practiced at a steady pace. They present their work at the end of the course.
+8.2 Intended Learning Objectives
+The course aims to develop the practical skills for modeling and designing polygonal 3D objects
+for visualization purposes. The goal is to create such objects and put them to use in a scriptable
+interactive environment. The course teaches elementary theoretical and practical knowledge
+of the 3D modeling and use of 3D models in virtual environments.
+• Learning the development of interactive visualization content
+• Learning about 3D modeling and interactive media real-time rendering technology
+• Learning the differences between parametric modeling for design and engineering, and
+polygonal modeling for real-time use
+8.3 Assessment and regulations
+The course introduces the educational content in the lecture part of the lectorial and asks stu-
+dents to create a series of assignments that they present at the end. All learning material is
+provided to students within the course.
+Completion of sign-off assignments is required to receive a grade for IV, but sign-offs can still be
+completed after their deadline until the end of the week before the final presentation. Completing
+all sign-off assignments on time gives students a bonus of 0.5 to their final grade.
+The first main assignment (A1) accounts for 40% of the course grade and is graded as part of the
+final presentation. An indication grade for A1 is given a few weeks before the final presentation.
+29
+Students can use the feedback of A1 to better understand how to focus their efforts for the
+second main assignment (A2).
+The second main assignment (A2) accounts for 60% of the course grade and is graded as part
+of the final presentation.
+Partial sufficient grades (e.g. a pass for A1 or A2) do not carry over into the next year in case
+the overall course grade is not sufficient.
+Students who fail the course, or do not receive a grade, can take one resit. The resit is open
+to every student who failed IV. For the resit, students complete all missing or insufficient parts
+(sign-offs, A1 and/or A2) and present them. Students who plan to take the resit let the teacher
+know after receiving their result, so that their presentation can be scheduled. The resit takes
+place at least 5 working days and no later than 2 weeks after publication of the course grade.
+8.4 Use of (Generative) AI
+This course permits the use of AI at Level 1 – AI support.
+The use of generative AI is expressively permitted for purposes of inquiring about course soft-
+ware functionality; provided that care is taken to verify the results. The use of generated 2D
+images is allowed to serve as inspiration or for texture generation. The use of generated 3D
+models is not permitted.
+8.5 Study Materials
+8.5.1 Required
+Students are asked to install software of a specific version at the beginning of the course. Fur-
+ther details are announced at the beginning of the course via Canvas. The involved software
+can be downloaded free of charge and is available for Windows, macOS, and Linux. Note that
+students are expected to understand how to install and maintain software installations on their
+operating system.
+30
+9 PROFESSIONAL DEVELOPMENT (1 EC)
+9.1 Description
+By paying attention to one’s own (professional) qualities, challenges, and passions; choice
+processes, and how to deal with uncertainties and changes, the student might want to profile
+themselves, explore the field of Creative Technology , or wish to deepen or broaden components
+of the their CreaTe toolbox. Professional Development aims to prepare students for a life as a
+responsible professional in a constantly changing world.
+To be able to pay attention to the different parts of a Professional Development on a bachelor
+level, a division into three pillars (Profiling, Exploring, and Deepening & Widening) and six sub-
+pillars (Being a Professional and Digital Portfolio; CreaTe Workfield and Networking; Toolbox
+Refinement and Toolbox Expansion) has been made. To discover, to be able to make choices
+as an individual, and to meet peers, colleagues, potential clients, and employers, the Profes-
+sional Development component of the CreaTe curriculum offers students time and guidance
+from a mentor.
+For exchange, minor, and resit students who’s mentor is not working for CreaTe anymore:
+please get in touch with Philippe Tuinman by sending him an email (p.tuinman@utwente.nl) for
+the details of your Professional Development mentor. Please, do so as early as possible.
+9.2 Intended Learning Objectives
+General student learning outcomes of the Professional Development part of Creative Tech-
+nology is that students (continuously) develop themselves by:
+• Building a professional brand (making choices and selections for creating an individual
+professional identity);
+• Formulating professional aims for the (near) future;
+• Exploring the work-field of Creative Technology;
+• Obtaining skills, knowledge and insight in their capacities as a Creative Technologist;
+31
+9.3 Assessment and regulations
+Student are required to write a report; the report should be 2 to 5 pages and cover the topics
+found below. A more detailed description of what is required can be found in the Final Assign-
+ment description on Canvas.
+A. Looking back/ evaluation/ reflection, with the elements:
+A.1. What choices did you made for you Professional Development Challenge? And why?
+Which Professional Development pillar and sub-pillar does you challenge belong to?
+A.2. Describe the different elements/ activities of/for Professional Development and elab-
+orate what you learned from them. How much time (approximately) did you spend
+on each task and what did you gain from each?
+A.3. What did you think of the IRC lecture and Group Session? What did it give you/
+what did you learn/ what you can take with you in your future development as a
+professional CreaTer?
+A.4. What did you think of the other things you did for Professional Development? What
+did it give you/ what did you learn/ what you can take with you in your future devel-
+opment as a professional CreaTer?
+B. Proflection1
+B.1. In what direction do you want to grow as a CreaTer? What do you want to explore?
+B.2. What are your personal motivations, ambitions and expectations as a professional in
+the field of Creative Technology?
+B.3. What are your plans for the M3 part of Professional Development?
+B.4. What can be the planning? Number of hours? See also the document you received
+in M1.
+9.4 Use of (Generative) AI
+Follows the general module AI policies. Level 1 – AI-support (e.g. spelling, grammar, phrasing)
+You can use AI to checl, correct, and improve basic points in your (academic) writing. You
+are not allowed to use AI to (re-)generate entire paragraphs of writing, or use it to check for
+flow of your reflective report. The ProfDev mentors give you enough guidelines and provide
+two examples reports showing the basic structure of such a reflective report. This should be
+sufficient for you to complete the Final Assignment. This is part of the skill of reflection, that’s
+why we are quite strict on having you do this on your own.
+Any use of AI must always be disclosed as mentioned earlier in this module manual. Details on
+how this should be done can be found in the Final Assignment description on Canvas. This will
+be checked by the mentor.
+1The process of pondering into the future in a similar way that reflection enables on eto ponder into the past.
+32
+9.5 Study Materials
+All needed and required material will be made available through Canvas.
+33
+10 PHYSICS BUILD UP (OPTIONAL)
+10.1 Description
+The Physics Build-up Course is meant for students following the Creative Technology bachelor
+programme with no or insufficient physics in their pre-university education.
+This course will give an introduction to a some of the basic concepts of physics which will be
+needed to master some of the CreaTe bachelor courses.
+This course is NOT a mandatory part of Module 2 and participants will not gain any ECs for it.
+Most of the candidates for this course will receive a personal invitation. be invited personally.
+NB If you think that you would need this course and you have not been invited, then please get
+in touch with E.L. de Weerd (e.l.deweerd@utwente.nl).
+For this course there is a separate Canvas site available in which participants will be enrolled.
+For this physics course, no ECs can be gained. There will be an attendance list for this course.
+10.2 Intended Learning Objectives
+Topics covered in this course include:
+• A concise historical overview of physics
+• Introduction to physics, measurement, and SI-system
+• Classical mechanics
+• Introduction to electricity
+• Electronics
+10.3 Assessment and regulations
+There is no final exam; however, participants will receive feedback on their work.
+34
+REFERENCES
+[1] University of Twente. Fraud / Generative AI (Chatgpt) - utwente.nl. https://www.utwente.
+nl/en/examination-board/Fraud/Generative_AI_information/, 2025. [Accessed 28-
+05-2025].
+[2] Angelika Mader and Wouter Eggink. A design process for creative technology. In Erik
+Bohemia, Arthur Eger, Wouter Eggink, Ahmed Kovacevic, Brian Parkinson, and Wessel
+Wits, editors, Proceedings of the 16th International Conference on Engineering and Product
+Design Education (E&PDE 2014), E&PDE, pages 568–573, Bristol, UK, September 2014.
+The Design Society. Published.
+[3] Daniel Shiffman. Learning Processing: A Beginner’s Guide to Programming Images, An-
+imation, and Interaction. The Morgan Kaufmann Series in Computer Graphics. Morgan
+Kaufmann, Oxford, England, October 2008.
+[4] Tom Igoe. Making things talk. Maker Media, Sebastopol, CA, 2011.
+[5] G. Thomas. Thomas’ Calculus, Early Transcendentals (University of Twente Edition). Pear-
+son Education, 12 edition, 2010.
+35
+A SCHEDULES
+Appendix A provides an overview of different schedules:
+• A.1. Assessment schedule: Overview of the relative deadlines of the course.
+• A.2. Exam dates: List overview of all the exam dates (and other information).
+• A.3. Deadlines: List overview of all assignment deadlines (and other information).
+36
+A.1 Assessment schedule
+Table A.1: Table of relative deliverables and exams in the course
+W 1 2 3 4 5 6 7 8 9 10
+S&C T1 T2 Re1 Re2
+Math2 T1 T2 T3 Re1 Re2-3
+SEL T Re
+P&PC T Re Pr
+IV A A, Pr
+ProfDev D A
+Proj D D D,Pr D D,Pr D, Pr D, DM D
+T[n] = test [n], Re[n] = resit[n]d, D = document, A = assignment, Pr = presentation, DM = demo day
+37
+A.2 Exam dates
+The exam times are listed for both VU and UT. In the mornings, the VU exams start 15 minutes
+earlier. Therefore, the listed times follow hh:mm[VU/UT] notation.
+Table A.2: Exam dates
+Exam Name Date Time Remindo
+Math2 midterm 1 Mon 23-11-2026 8:30/45 - 10:15/30 No
+Math2 midterm 2 Mon 7-12-2026 8:30/45 - 10:15/30 No
+Math2 midterm 3 Wed 13-1-2027 8:30/45 - 10:15/30 No
+Math2 resit midterm 1 Mon 18-1-2027 8:30/45 - 10:15/30 No
+Math2 resit midterm 2 Mon 25-1-2027 8:30/45 - 10:15/30 No
+Math2 resit midterm 3 Fri 29-1-2027 8:30/45 - 10:15/30 No
+38
+A.3 Deliverable dates
+39

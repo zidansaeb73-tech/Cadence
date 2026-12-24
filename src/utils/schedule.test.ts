@@ -1,0 +1,1619 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addMinutesToTimeString,
+  buildAutonomousPlan,
+  buildRRule,
+  classifyChecklistCategory,
+  computeDayEventLayout,
+  extractExamsFromCalendarEvents,
+  formatDueStatus,
+  formatRRuleHuman,
+  getModuleConnectedEcs,
+  getWeekDates,
+  hasMeaningfulDescription,
+  inferFrequencyFromRRule,
+  inferWorkTypeFromText,
+  isExamPassed,
+  matchSubjectInModules,
+  mergeCalendarAndStoredExams,
+  normalizeParsedAcademicModules,
+  normalizeParsedCanvasAssignment,
+  normalizeParsedCanvasExam,
+  resolveStudyBlockColorId,
+  sortExamsByDate,
+  stripHtmlToText,
+  toLocalDateKey,
+} from './schedule';
+
+test('stripHtmlToText extracts clean prose and ignores empty tags', () => {
+  assert.equal(stripHtmlToText('<p><br></p>'), '');
+  assert.equal(stripHtmlToText(null), '');
+  assert.equal(
+    stripHtmlToText('<p>Submit <strong>3-page PDF</strong> &amp; cite sources.</p><ul><li>Test A</li></ul>'),
+    'Submit 3-page PDF & cite sources.\n• Test A'
+  );
+});
+
+test('hasMeaningfulDescription detects empty vs real assignment descriptions', () => {
+  assert.equal(hasMeaningfulDescription(''), false);
+  assert.equal(hasMeaningfulDescription('<p>&nbsp;</p>'), false);
+  assert.equal(hasMeaningfulDescription('<p>Read Ch. 4 and upload notes.</p>'), true);
+});
+
+test('buildRRule and formatRRuleHuman generate valid Google Calendar recurrence strings', () => {
+  assert.equal(buildRRule('none', '2026-12-08'), undefined);
+  assert.equal(buildRRule('daily', '2026-12-08'), 'RRULE:FREQ=DAILY');
+  assert.equal(buildRRule('weekly', '2026-12-08'), 'RRULE:FREQ=WEEKLY;BYDAY=TU');
+  assert.equal(buildRRule('biweekly', '2026-12-08'), 'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU');
+  assert.equal(buildRRule('monthly', '2026-12-08'), 'RRULE:FREQ=MONTHLY');
+
+  assert.equal(formatRRuleHuman('RRULE:FREQ=WEEKLY;BYDAY=TU'), 'Repeats weekly · Tue');
+  assert.equal(formatRRuleHuman('RRULE:FREQ=MONTHLY'), 'Repeats monthly');
+  assert.equal(inferFrequencyFromRRule('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU'), 'biweekly');
+});
+
+test('classifyChecklistCategory distinguishes Daily Uni Life vs Study & Work', () => {
+  assert.equal(classifyChecklistCategory('Daily Uni Life'), 'daily_life');
+  assert.equal(classifyChecklistCategory('Study & Work'), 'study_uni');
+  assert.equal(classifyChecklistCategory('Studying & Uni'), 'study_uni');
+  assert.equal(classifyChecklistCategory('School Assignments'), 'study_uni');
+  assert.equal(classifyChecklistCategory('Personal Projects'), 'study_uni');
+  assert.equal(classifyChecklistCategory('Personal Errands'), 'daily_life');
+  assert.equal(classifyChecklistCategory('Workout Routine'), 'daily_life');
+});
+
+test('formatDueStatus classifies overdue, soon, and normal deadlines', () => {
+  const now = new Date('2026-12-07T12:00:00Z');
+  assert.equal(formatDueStatus('2026-12-06T12:00:00Z', now).urgency, 'overdue');
+  assert.equal(formatDueStatus('2026-12-08T12:00:00Z', now).urgency, 'soon');
+  assert.equal(formatDueStatus('2026-12-15T12:00:00Z', now).urgency, 'normal');
+  assert.equal(formatDueStatus(null, now).urgency, 'none');
+});
+
+test('addMinutesToTimeString advances local time cleanly', () => {
+  assert.deepEqual(addMinutesToTimeString('2026-12-07', '15:30', 60), {
+    date: '2026-12-07',
+    time: '16:30',
+  });
+});
+
+test('normalizeParsedCanvasAssignment normalizes pasted assignments without summaries', () => {
+  const noDesc = normalizeParsedCanvasAssignment(
+    {
+      courseCode: 'MATH 240',
+      title: 'Quiz 8',
+      dueAt: '',
+      pointsPossible: -1,
+      description: '',
+    },
+    0
+  );
+  assert.equal(noDesc.dueAt, null);
+  assert.equal(noDesc.pointsPossible, null);
+  assert.equal(noDesc.hasDescription, false);
+  assert.equal(noDesc.plainDescription, '');
+
+  const withDesc = normalizeParsedCanvasAssignment(
+    {
+      courseCode: 'CS 301',
+      title: 'Lab 4',
+      dueAt: '2026-12-10T23:59:00',
+      pointsPossible: 100,
+      description: 'Submit 3-page PDF comparing heap variants.',
+    },
+    1
+  );
+  assert.equal(withDesc.hasDescription, true);
+  assert.equal(withDesc.plainDescription, 'Submit 3-page PDF comparing heap variants.');
+  assert.equal(withDesc.pointsPossible, 100);
+});
+
+test('getWeekDates returns Sun-Sat for any anchor date and computeDayEventLayout handles overlaps', () => {
+  const week = getWeekDates(new Date(2026, 11, 9)); // Wed Dec 9, 2026
+  assert.equal(week.length, 7);
+  assert.equal(toLocalDateKey(week[0]), '2026-12-06');
+  assert.equal(toLocalDateKey(week[6]), '2026-12-12');
+
+  const layout = computeDayEventLayout(
+    [
+      {
+        id: '1',
+        title: 'Lecture',
+        start: new Date(2026, 11, 7, 10, 0).toISOString(),
+        end: new Date(2026, 11, 7, 11, 30).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+      {
+        id: '2',
+        title: 'Overlap Office Hours',
+        start: new Date(2026, 11, 7, 10, 30).toISOString(),
+        end: new Date(2026, 11, 7, 11, 30).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+      {
+        id: '3',
+        title: 'Afternoon Lab',
+        start: new Date(2026, 11, 7, 14, 0).toISOString(),
+        end: new Date(2026, 11, 7, 16, 0).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+    ],
+    7,
+    22
+  );
+
+  assert.equal(layout.length, 3);
+  assert.equal(layout[0].colCount, 2);
+  assert.equal(layout[1].colCount, 2);
+  assert.notEqual(layout[0].colIndex, layout[1].colIndex);
+  assert.equal(layout[2].colCount, 1);
+  assert.equal(layout[2].colIndex, 0);
+});
+
+test('module EC calculation, work-type inference, subject matching, and color coding work reliably', () => {
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1: Computing & Math',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-cs', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '9' },
+        { id: 'sub-math', code: 'MATH 240', name: 'Linear Algebra', ecs: 5, colorId: '7' },
+      ],
+    },
+  ];
+
+  assert.equal(getModuleConnectedEcs(modules[0]), 10);
+  assert.equal(inferWorkTypeFromText('MATH 240 Midterm Exam'), 'test');
+  assert.equal(inferWorkTypeFromText('CS 301 Lab 4 Report'), 'assignment');
+  assert.equal(inferWorkTypeFromText('Review Lecture 7 slides'), 'study');
+
+  const matched = matchSubjectInModules('Complete Linear Algebra Problem Set 6', modules);
+  assert.equal(matched?.subject.code, 'MATH 240');
+  assert.equal(matched?.module.name, 'Module 1: Computing & Math');
+
+  assert.equal(
+    resolveStudyBlockColorId('test', matched?.subject, matched?.module),
+    '11'
+  );
+  assert.equal(
+    resolveStudyBlockColorId('assignment', matched?.subject, matched?.module),
+    '7'
+  );
+});
+
+test('exam helpers detect passed exams, retake flags, sorting, and module manual parsing', () => {
+  const now = new Date('2026-12-07T12:00:00Z');
+  assert.equal(isExamPassed('2026-12-06T09:00:00Z', now), true);
+  assert.equal(isExamPassed('2026-12-09T09:00:00Z', now), false);
+
+  const retakeExam = normalizeParsedCanvasExam(
+    {
+      courseCode: 'CHEM 112',
+      title: 'Organic Chemistry Resit Exam',
+      dateTime: '2026-12-15T14:00:00',
+      location: 'Hall A',
+      isRetake: false,
+    },
+    0
+  );
+  assert.equal(retakeExam.isRetake, true);
+  assert.equal(retakeExam.location, 'Hall A');
+
+  const normalExam = normalizeParsedCanvasExam(
+    {
+      courseCode: 'MATH 240',
+      title: 'Linear Algebra Midterm',
+      dateTime: '2026-12-08T10:00:00',
+      location: '',
+      isRetake: false,
+    },
+    1
+  );
+  assert.equal(normalExam.isRetake, false);
+  assert.equal(normalExam.location, undefined);
+
+  const sorted = sortExamsByDate([retakeExam, normalExam]);
+  assert.equal(sorted[0].courseCode, 'MATH 240');
+  assert.equal(sorted[1].courseCode, 'CHEM 112');
+
+  const parsedModules = normalizeParsedAcademicModules([
+    {
+      name: 'Module 3: Data Systems',
+      targetEcs: 15,
+      subjects: [
+        { code: 'cs 210', name: 'Databases', ecs: 5 },
+        { code: 'cs 220', name: 'Distributed Systems', ecs: 10 },
+      ],
+    },
+  ]);
+  assert.equal(parsedModules.length, 1);
+  assert.equal(parsedModules[0].subjects[0].code, 'CS 210');
+  assert.equal(getModuleConnectedEcs(parsedModules[0]), 15);
+});
+
+test('buildAutonomousPlan merges modules, assignments, and exams without auto-creating tasks or calendar blocks', () => {
+  const plan = buildAutonomousPlan({
+    incomingModules: [
+      {
+        id: 'mod-ai',
+        name: 'Module 4: AI Systems',
+        targetEcs: 15,
+        colorId: '9',
+        subjects: [
+          { id: 'sub-ml', code: 'CS 410', name: 'Machine Learning', ecs: 5, colorId: '3' },
+        ],
+      },
+    ],
+    incomingAssignments: [
+      {
+        id: 'a-1',
+        courseId: 'CS 410',
+        courseCode: 'CS 410',
+        courseName: 'Machine Learning',
+        title: 'Lab 2: Gradient Descent Report',
+        dueAt: '2026-12-10T23:59:00',
+        pointsPossible: 50,
+        rawDescription: 'Compare SGD and Adam on 3 datasets.',
+        plainDescription: 'Compare SGD and Adam on 3 datasets.',
+        hasDescription: true,
+        source: 'canvas',
+      },
+    ],
+    incomingExams: [
+      {
+        id: 'e-passed',
+        courseCode: 'CS 410',
+        courseName: 'Machine Learning',
+        title: 'Diagnostic Quiz',
+        dateTime: '2026-12-05T09:00:00',
+        isRetake: false,
+        source: 'canvas',
+      },
+      {
+        id: 'e-future',
+        courseCode: 'CS 410',
+        courseName: 'Machine Learning',
+        title: 'Final Exam',
+        dateTime: '2026-12-14T13:00:00',
+        location: 'Hall B',
+        isRetake: false,
+        source: 'canvas',
+      },
+    ],
+    existingModules: [],
+    existingAssignments: [],
+    existingExams: [],
+    hadCustomImport: false,
+  });
+
+  assert.equal(plan.modules.length, 1);
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(plan.exams.length, 2);
+  assert.equal('newStudyTasks' in plan, false);
+  assert.equal('newCalendarDrafts' in plan, false);
+});
+
+test('filterOutModuleCalendarEvents removes module blocks while keeping personal events', async () => {
+  const { filterOutModuleCalendarEvents } = await import('./schedule');
+  const events = [
+    { id: 'preview-ev-1', title: 'CS 301 Lecture' },
+    { id: 'preview-ev-3', title: 'Campus Gym Conditioning' },
+    { id: 'auto-ev-123', title: 'CS 410: Lab 2' },
+    { id: 'google-tracked-99', title: 'Exam Prep · CS 410' },
+    { id: 'google-personal-5', title: 'Dentist Appointment' },
+  ];
+  const remaining = filterOutModuleCalendarEvents(
+    events,
+    new Set(['google-tracked-99'])
+  );
+  assert.deepEqual(
+    remaining.map((e) => e.id),
+    ['preview-ev-3', 'google-personal-5']
+  );
+});
+
+test('inferEventContext automatically assigns lighter study shade, full assignment color, and crimson for exams', async () => {
+  const { GENERAL_EVENT_COLOR_ID, getSubjectWorkHex, inferEventContext } = await import('./schedule');
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1: Core Computing',
+      targetEcs: 10,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-cs301', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '9' },
+        { id: 'sub-math', code: 'MATH 240', name: 'Linear Algebra', ecs: 5, colorId: '9' },
+      ],
+    },
+  ];
+
+  const studyCtx = inferEventContext('Study math eigenvalues', modules);
+  assert.equal(studyCtx.category, 'study_uni');
+  assert.equal(studyCtx.workType, 'study');
+  assert.equal(studyCtx.matchedSubject?.id, 'sub-math');
+  assert.equal(studyCtx.colorId, '7'); // Lighter blue shade of '9'
+  assert.notEqual(
+    getSubjectWorkHex('study', modules[0].subjects[1], modules[0]),
+    getSubjectWorkHex('assignment', modules[0].subjects[1], modules[0])
+  );
+
+  const assignCtx = inferEventContext('CS 301 Lab 4 assignment', modules);
+  assert.equal(assignCtx.category, 'study_uni');
+  assert.equal(assignCtx.workType, 'assignment');
+  assert.equal(assignCtx.colorId, '9'); // Full subject color for assignment
+
+  const examCtx = inferEventContext('MATH 240 Midterm Exam', modules);
+  assert.equal(examCtx.category, 'study_uni');
+  assert.equal(examCtx.workType, 'test');
+  assert.equal(examCtx.colorId, '11');
+
+  const generalCtx = inferEventContext('Dentist appointment downtown', modules);
+  assert.equal(generalCtx.category, 'daily_life');
+  assert.equal(generalCtx.workType, undefined);
+  assert.equal(generalCtx.colorId, GENERAL_EVENT_COLOR_ID);
+});
+
+test('parseManualCanvasJson parses generic templates and markdown-fenced JSON locally with zero hardcoded module bias', async () => {
+  const {
+    BLANK_MODULE_TEMPLATE,
+    EXTERNAL_AI_IMPORT_PROMPT,
+    parseManualCanvasJson,
+  } = await import('./manualImport');
+
+  // Ensure the reusable prompt is completely adaptable to any future module
+  assert.doesNotMatch(
+    EXTERNAL_AI_IMPORT_PROMPT,
+    /Smart Environments|MATH2|Math2|se-core|Interactive Visualisation/i
+  );
+  assert.match(EXTERNAL_AI_IMPORT_PROMPT, /module manual/i);
+
+  const fromTemplate = parseManualCanvasJson(BLANK_MODULE_TEMPLATE);
+  assert.equal(fromTemplate.modules.length, 1);
+  assert.equal(fromTemplate.assignments.length, 0);
+  assert.equal(fromTemplate.exams.length, 0);
+
+  const fenced = `\`\`\`json
+  {
+    "modules": [],
+    "assignments": [
+      {
+        "courseCode": "BIO101",
+        "courseName": "Intro Biology",
+        "title": "Lab Report 1",
+        "dueAt": "2027-02-18T23:59:00",
+        "description": "Submit PDF on Canvas.",
+        "personalNote": "Double-check chart labels"
+      }
+    ],
+    "exams": []
+  }
+  \`\`\``;
+  const fromFenced = parseManualCanvasJson(fenced);
+  assert.equal(fromFenced.assignments.length, 1);
+  assert.equal(fromFenced.assignments[0].personalNote, 'Double-check chart labels');
+  assert.equal('newStudyTasks' in fromFenced, false);
+
+  assert.throws(() => parseManualCanvasJson('not valid json'), /Could not read JSON/i);
+  assert.throws(() => parseManualCanvasJson('{}'), /No modules found in the JSON/i);
+
+  // Real-world messy AI output: intro/outro prose + code fence + comment + trailing comma + smart quotes
+  const messyAiReply = `Sure! Here is your module JSON [v1]:
+
+\`\`\`json
+{
+  // extracted module
+  “modules”: [
+    {
+      “name”: “Module 2: Networks”,
+      “targetEcs”: 15,
+      “subjects”: [
+        { “code”: “NET”, “name”: “Networking”, “ecs”: 5, “linkGroup”: “”, },
+      ],
+    },
+  ],
+}
+\`\`\`
+
+Let me know if you need anything else!`;
+  const fromMessy = parseManualCanvasJson(messyAiReply);
+  assert.equal(fromMessy.modules.length, 1);
+  assert.equal(fromMessy.modules[0].name, 'Module 2: Networks');
+  assert.equal(fromMessy.modules[0].subjects[0].code, 'NET');
+
+  // Unfenced prose with stray [brackets] before JSON object
+  const proseWithBrackets = `Here [draft] is the output:\n{"modules":[{"name":"Term A","targetEcs":10,"subjects":[{"code":"CS1","name":"CS","ecs":10}]}]}\nDone!`;
+  const fromProse = parseManualCanvasJson(proseWithBrackets);
+  assert.equal(fromProse.modules.length, 1);
+  assert.equal(fromProse.modules[0].name, 'Term A');
+
+  // Single module object without { "modules": [...] } wrapper
+  const singleMod = `{"name":"Term B","targetEcs":5,"subjects":[{"code":"BIO","name":"Biology","ecs":5}]}`;
+  const fromSingle = parseManualCanvasJson(singleMod);
+  assert.equal(fromSingle.modules.length, 1);
+  assert.equal(fromSingle.modules[0].name, 'Term B');
+
+  // Bare array of modules
+  const bareArray = `[{"name":"Term C","targetEcs":5,"subjects":[{"code":"PHY","name":"Physics","ecs":5}]}]`;
+  const fromBare = parseManualCanvasJson(bareArray);
+  assert.equal(fromBare.modules.length, 1);
+  assert.equal(fromBare.modules[0].name, 'Term C');
+});
+
+test('daily reminder events format as Day reminder and stay off the hourly timed grid', async () => {
+  const { formatEventTimeRange } = await import('./schedule');
+  const reminder = {
+    id: 'rem-1',
+    title: 'Buy oat milk',
+    start: new Date(2026, 11, 10, 9, 0).toISOString(),
+    end: new Date(2026, 11, 10, 9, 0).toISOString(),
+    isAllDay: false,
+    isReminder: true,
+    source: 'preview' as const,
+  };
+  const timedStudy = {
+    id: 'study-1',
+    title: 'CS 301: Algorithms',
+    start: new Date(2026, 11, 10, 14, 0).toISOString(),
+    end: new Date(2026, 11, 10, 15, 30).toISOString(),
+    isAllDay: false,
+    source: 'preview' as const,
+  };
+
+  assert.equal(formatEventTimeRange(reminder), 'Day reminder');
+  const layout = computeDayEventLayout([reminder, timedStudy], 7, 22);
+  assert.equal(layout.length, 1);
+  assert.equal(layout[0].event.id, 'study-1');
+});
+
+test('formatExamDaysLeft shows remaining days for upcoming exams and null once done', async () => {
+  const { formatExamDaysLeft } = await import('./schedule');
+  const now = new Date('2026-12-10T11:00:00');
+
+  assert.equal(formatExamDaysLeft('2026-12-08T09:30:00', now), null);
+  assert.equal(formatExamDaysLeft('2026-12-10T09:00:00', now), null);
+  assert.equal(formatExamDaysLeft('2026-12-10T16:00:00', now), 'Today');
+  assert.equal(formatExamDaysLeft('2026-12-11T10:00:00', now), '1 day left');
+  assert.equal(formatExamDaysLeft('2026-12-13T10:00:00', now), '3 days left');
+  assert.equal(formatExamDaysLeft('', now), null);
+});
+
+test('calendar layout covers 6 AM to 12 AM midnight and short date formatting stays consistent', async () => {
+  const { formatShortDueDate } = await import('./schedule');
+  const layout = computeDayEventLayout(
+    [
+      {
+        id: 'early',
+        title: 'Early Study',
+        start: new Date(2026, 11, 10, 6, 0).toISOString(),
+        end: new Date(2026, 11, 10, 7, 0).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+      {
+        id: 'late',
+        title: 'Late Review',
+        start: new Date(2026, 11, 10, 22, 30).toISOString(),
+        end: new Date(2026, 11, 10, 23, 30).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+    ],
+    6,
+    24
+  );
+
+  assert.equal(layout.length, 2);
+  assert.equal(layout[0].topPct, 0);
+  assert.ok(layout[1].topPct > 90);
+  assert.match(formatShortDueDate('2026-12-11'), /Dec\s+11/);
+});
+
+test('completed tasks stay crossed out today, reset next day, and sync into history', async () => {
+  const {
+    isTaskVisibleInActiveList,
+    syncCompletedTasksToHistory,
+  } = await import('./schedule');
+  const now = new Date('2026-12-10T15:00:00');
+  const completedToday = {
+    id: 't-today',
+    title: 'Review CS 301 slides',
+    completed: true,
+    completedAt: '2026-12-10T09:15:00',
+    category: 'study_uni' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-10T09:15:00',
+  };
+  const completedYesterday = {
+    id: 't-yest',
+    title: 'Pay dorm bill',
+    completed: true,
+    completedAt: '2026-12-09T18:00:00',
+    category: 'daily_life' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-09T18:00:00',
+  };
+  const stillOpen = {
+    id: 't-open',
+    title: 'Buy oats',
+    completed: false,
+    category: 'daily_life' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-08T10:00:00',
+  };
+
+  assert.equal(isTaskVisibleInActiveList(completedToday, now), true);
+  assert.equal(isTaskVisibleInActiveList(completedYesterday, now), false);
+  assert.equal(isTaskVisibleInActiveList(stillOpen, now), true);
+
+  const history = syncCompletedTasksToHistory(
+    [completedToday, completedYesterday, stillOpen],
+    []
+  );
+  assert.equal(history.length, 2);
+  assert.equal(history[0].id, 't-today');
+  assert.equal(history[1].id, 't-yest');
+
+  // Uncompleting removes the item from history while retaining past entries
+  const updatedHistory = syncCompletedTasksToHistory(
+    [{ ...completedToday, completed: false, completedAt: undefined }, completedYesterday],
+    history
+  );
+  assert.deepEqual(
+    updatedHistory.map((h) => h.id),
+    ['t-yest']
+  );
+});
+
+test('autoColorizeCalendarEvents assigns system subject/study/exam colors to uniform Google classes', async () => {
+  const { autoColorizeCalendarEvents, GENERAL_EVENT_COLOR_ID } = await import('./schedule');
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Core Computing',
+      targetEcs: 10,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-cs', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '9' },
+        { id: 'sub-chem', code: 'CHEM 112', name: 'Organic Chemistry', ecs: 5, colorId: '2' },
+      ],
+    },
+  ];
+
+  const googleEvents = [
+    {
+      id: 'g-1',
+      title: 'CS 301: Algorithms Lecture',
+      start: '2026-12-10T10:00:00',
+      end: '2026-12-10T11:15:00',
+      isAllDay: false,
+      colorId: '9',
+      source: 'google' as const,
+    },
+    {
+      id: 'g-2',
+      title: 'CHEM 112 Organic Chemistry Lecture',
+      start: '2026-12-10T14:00:00',
+      end: '2026-12-10T15:30:00',
+      isAllDay: false,
+      colorId: '9', // Uniform color from Google Calendar
+      source: 'google' as const,
+    },
+    {
+      id: 'g-3',
+      title: 'CHEM 112 Study Review',
+      start: '2026-12-10T17:00:00',
+      end: '2026-12-10T18:00:00',
+      isAllDay: false,
+      colorId: '9',
+      source: 'google' as const,
+    },
+    {
+      id: 'g-4',
+      title: 'PHYS 210: Mechanics Lecture', // Unknown subject with course code
+      start: '2026-12-11T09:00:00',
+      end: '2026-12-11T10:00:00',
+      isAllDay: false,
+      colorId: '9',
+      source: 'google' as const,
+    },
+    {
+      id: 'g-5',
+      title: 'Dentist Visit',
+      start: '2026-12-11T16:00:00',
+      end: '2026-12-11T17:00:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+  ];
+
+  const colorized = autoColorizeCalendarEvents(googleEvents, modules);
+  assert.equal(colorized[0].colorId, '9');
+  assert.equal(colorized[0].workType, 'assignment');
+  assert.equal(colorized[1].colorId, '2'); // Subject Sage instead of uniform Google '9'
+  assert.equal(colorized[1].workType, 'assignment');
+  assert.equal(colorized[2].workType, 'study');
+  assert.ok(colorized[3].colorId); // Deterministic course color assigned
+  assert.equal(colorized[3].workType, 'assignment');
+  assert.equal(colorized[4].colorId, GENERAL_EVENT_COLOR_ID);
+});
+
+test('inferWorkTypeFromText and isAssignmentSubmissionOnCalendar separate submissions from assignment work without redundancy', async () => {
+  const {
+    formatWorkTypeLabel,
+    isAssignmentSubmissionOnCalendar,
+  } = await import('./schedule');
+
+  assert.equal(inferWorkTypeFromText('Submit Lab 4 report PDF'), 'submission');
+  assert.equal(inferWorkTypeFromText('Peer Review Draft Upload'), 'submission');
+  assert.equal(inferWorkTypeFromText('Work on Linear Algebra Problem Set 6'), 'assignment');
+  assert.equal(inferWorkTypeFromText('CS 301: Review Lecture 7 slides'), 'study');
+
+  assert.equal(formatWorkTypeLabel('submission'), 'Submit');
+  assert.equal(formatWorkTypeLabel('assignment'), 'Work');
+  assert.equal(formatWorkTypeLabel('study'), 'Study');
+  assert.equal(formatWorkTypeLabel('test'), 'Exam');
+
+  const assignment = {
+    id: 'a-1',
+    courseId: 'CS 301',
+    courseName: 'Algorithms',
+    courseCode: 'CS 301',
+    title: 'Lab 4: Shortest-Path Heap Benchmarks',
+    dueAt: '2026-12-11T23:59:00',
+    pointsPossible: 100,
+    rawDescription: '',
+    plainDescription: '',
+    hasDescription: false,
+    source: 'preview' as const,
+  };
+
+  // A work session on Dec 10 does NOT hide the Dec 11 submission deadline flag
+  const workEvent = {
+    id: 'ev-work',
+    title: 'Work: CS 301: Lab 4: Shortest-Path Heap Benchmarks',
+    start: '2026-12-10T14:00:00',
+    end: '2026-12-10T15:30:00',
+    isAllDay: false,
+    workType: 'assignment' as const,
+    source: 'preview' as const,
+  };
+  assert.equal(isAssignmentSubmissionOnCalendar(assignment, [workEvent], []), false);
+
+  // An explicit submission event on Dec 11 deduplicates the deadline chip
+  const subEvent = {
+    id: 'ev-sub',
+    title: 'Submit: Lab 4: Shortest-Path Heap Benchmarks',
+    start: '2026-12-11T23:00:00',
+    end: '2026-12-11T23:59:00',
+    isAllDay: false,
+    workType: 'submission' as const,
+    source: 'preview' as const,
+  };
+  assert.equal(isAssignmentSubmissionOnCalendar(assignment, [subEvent], []), true);
+});
+
+test('buildSubmissionCalendarEvents places submission deadlines on timed schedule grid with Due time label', async () => {
+  const { buildSubmissionCalendarEvents, formatEventTimeRange } = await import('./schedule');
+
+  const assignment = {
+    id: 'a-due-1',
+    courseId: 'CS 301',
+    courseName: 'Algorithms',
+    courseCode: 'CS 301',
+    title: 'Lab 4: Shortest-Path Heap Benchmarks',
+    dueAt: '2026-12-11T23:59:00',
+    pointsPossible: 100,
+    rawDescription: '',
+    plainDescription: '',
+    hasDescription: false,
+    source: 'preview' as const,
+  };
+
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1',
+      targetEcs: 5,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-cs301', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '9' },
+      ],
+    },
+  ];
+
+  const blocks = buildSubmissionCalendarEvents([assignment], [], [], modules);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].title, 'Lab 4: Shortest-Path Heap Benchmarks');
+  assert.equal(blocks[0].subjectLabel, 'Algorithms');
+  assert.equal(blocks[0].description, undefined);
+  assert.equal(blocks[0].isReminder, false);
+  assert.equal(blocks[0].workType, 'submission');
+  assert.equal(blocks[0].colorId, '9');
+  assert.ok(formatEventTimeRange(blocks[0]).startsWith('Due '));
+});
+
+test('buildAutonomousPlan reconciles per-module pastes into Module 1 header with distinct subject subheaders', () => {
+  // Case 1: Parser returned Module 1 with a single catch-all "Module 1" subject while assignments span Calculus & Linear Algebra
+  const planFromPlaceholder = buildAutonomousPlan({
+    incomingModules: [
+      {
+        id: 'mod-p1',
+        name: 'Module 1: Mathematics Foundations',
+        targetEcs: 15,
+        colorId: '9',
+        subjects: [
+          { id: 'sub-catchall', code: 'MOD 1', name: 'Module 1: Mathematics Foundations', ecs: 15, colorId: '9' },
+        ],
+      },
+    ],
+    incomingAssignments: [
+      {
+        id: 'a-calc',
+        courseId: 'CALC',
+        courseCode: 'CALC',
+        courseName: 'Calculus I',
+        title: 'Homework 1: Limits',
+        dueAt: '2026-12-10T23:59:00',
+        pointsPossible: null,
+        rawDescription: '',
+        plainDescription: '',
+        hasDescription: false,
+        source: 'canvas',
+      },
+      {
+        id: 'a-alg',
+        courseId: 'ALG',
+        courseCode: 'ALG',
+        courseName: 'Linear Algebra',
+        title: 'Matrix Proofs',
+        dueAt: '2026-12-12T23:59:00',
+        pointsPossible: null,
+        rawDescription: '',
+        plainDescription: '',
+        hasDescription: false,
+        source: 'canvas',
+      },
+    ],
+    incomingExams: [],
+    existingModules: [],
+    existingAssignments: [],
+    existingExams: [],
+    hadCustomImport: false,
+  });
+
+  assert.equal(planFromPlaceholder.modules.length, 1);
+  assert.equal(planFromPlaceholder.modules[0].name, 'Module 1: Mathematics Foundations');
+  assert.deepEqual(
+    planFromPlaceholder.modules[0].subjects.map((s) => s.code),
+    ['CALC', 'ALG']
+  );
+  assert.notEqual(
+    planFromPlaceholder.modules[0].subjects[0].colorId,
+    planFromPlaceholder.modules[0].subjects[1].colorId
+  );
+
+  // Case 2: Pasting module assignments without an explicit EC table creates Module 1 with those subjects instead of leaking preview modules
+  const planWithoutEcTable = buildAutonomousPlan({
+    incomingModules: [],
+    incomingAssignments: [
+      {
+        id: 'a-sys',
+        courseId: 'SYS 101',
+        courseCode: 'SYS 101',
+        courseName: 'Computer Systems',
+        title: 'Lab 1: Assembly',
+        dueAt: '2026-12-11T23:59:00',
+        pointsPossible: null,
+        rawDescription: '',
+        plainDescription: '',
+        hasDescription: false,
+        source: 'canvas',
+      },
+    ],
+    incomingExams: [],
+    existingModules: [
+      {
+        id: 'preview-old',
+        name: 'Preview Old Module',
+        targetEcs: 15,
+        colorId: '9',
+        subjects: [{ id: 's-old', code: 'OLD 1', name: 'Old', ecs: 5, colorId: '9' }],
+      },
+    ],
+    existingAssignments: [],
+    existingExams: [],
+    hadCustomImport: false,
+  });
+
+  assert.equal(planWithoutEcTable.modules.length, 1);
+  assert.equal(planWithoutEcTable.modules[0].name, 'Module 1');
+  assert.deepEqual(
+    planWithoutEcTable.modules[0].subjects.map((s) => s.code),
+    ['SYS 101']
+  );
+});
+
+test('buildAutonomousPlan binds exams to module subjects without inventing fake subjects from exams', () => {
+  const plan = buildAutonomousPlan({
+    incomingModules: [],
+    incomingAssignments: [
+      {
+        id: 'a-regular',
+        courseId: 'STAT',
+        courseCode: 'STAT 201',
+        courseName: 'Probability & Statistics',
+        title: 'Problem Set 3',
+        dueAt: '2026-12-11T23:59:00',
+        pointsPossible: null,
+        rawDescription: '',
+        plainDescription: '',
+        hasDescription: false,
+        source: 'canvas',
+      },
+      {
+        id: 'a-misplaced-exam',
+        courseId: 'COURSE',
+        courseCode: 'COURSE',
+        courseName: 'Course',
+        title: 'Probability & Statistics Midterm Exam',
+        dueAt: '2026-12-15T10:00:00',
+        pointsPossible: null,
+        rawDescription: '',
+        plainDescription: '',
+        hasDescription: false,
+        source: 'canvas',
+      },
+    ],
+    incomingExams: [
+      {
+        id: 'ex-inferred',
+        courseCode: 'EXAM',
+        courseName: 'Exam',
+        title: 'Organic Chemistry Resit Exam',
+        dateTime: '2026-12-18T14:00:00',
+        isRetake: true,
+        source: 'canvas',
+      },
+    ],
+    existingModules: [],
+    existingAssignments: [],
+    existingExams: [],
+    hadCustomImport: false,
+  });
+
+  // Misplaced midterm moves out of assignments into exams
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(plan.assignments[0].title, 'Problem Set 3');
+  assert.equal(plan.exams.length, 2);
+
+  // Only real course subjects belong in Module 1 — standalone exams must NOT become fake subjects
+  assert.equal(plan.modules.length, 1);
+  assert.deepEqual(
+    plan.modules[0].subjects.map((s) => s.code),
+    ['STAT 201']
+  );
+
+  // Matching exam binds to its module subject, while unmatched exam infers a clean label without polluting modules
+  const statExam = plan.exams.find((e) => /Midterm/i.test(e.title));
+  const chemExam = plan.exams.find((e) => /Organic Chemistry/i.test(e.title));
+  assert.equal(statExam?.courseCode, 'STAT 201');
+  assert.ok(statExam?.subjectId);
+  assert.notEqual(chemExam?.courseCode, 'EXAM');
+  assert.equal(chemExam?.subjectId, undefined);
+});
+
+test('extractExamsFromCalendarEvents and mergeCalendarAndStoredExams read TimeEdit calendar exam blocks and deduplicate', () => {
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-math', code: 'MATH 240', name: 'Linear Algebra', ecs: 5, colorId: '9' },
+        { id: 'sub-cs', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '7' },
+      ],
+    },
+  ];
+
+  const calendarEvents = [
+    {
+      id: 'te-1',
+      title: 'Exam of Linear Algebra',
+      start: '2026-12-16T09:00:00',
+      end: '2026-12-16T11:30:00',
+      location: 'Therm 1',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-2',
+      title: 'Algorithms Tentamen Herkansing',
+      start: '2026-12-20T13:30:00',
+      end: '2026-12-20T16:00:00',
+      location: 'Sports Hall 2',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-3',
+      title: 'CHEM 112: Reaction Mechanisms Retake Exam',
+      start: '2026-12-22T10:00:00',
+      end: '2026-12-22T12:00:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'prep-1',
+      title: 'Exam Prep · MATH 240: Linear Algebra Final',
+      start: '2026-12-15T14:00:00',
+      end: '2026-12-15T15:30:00',
+      isAllDay: false,
+      workType: 'test' as const,
+      source: 'preview' as const,
+    },
+    {
+      id: 'lec-1',
+      title: 'Linear Algebra Lecture 8',
+      start: '2026-12-10T10:00:00',
+      end: '2026-12-10T11:30:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+  ];
+
+  const extracted = extractExamsFromCalendarEvents(calendarEvents, modules);
+  assert.equal(extracted.length, 3);
+  assert.equal(extracted[0].subjectId, 'sub-math');
+  assert.equal(extracted[0].courseCode, 'MATH 240');
+  assert.equal(extracted[0].isRetake, false);
+  assert.equal(extracted[0].location, 'Therm 1');
+  assert.equal(extracted[0].source, 'calendar');
+
+  assert.equal(extracted[1].subjectId, 'sub-cs');
+  assert.equal(extracted[1].courseCode, 'CS 301');
+  assert.equal(extracted[1].isRetake, true);
+
+  assert.equal(extracted[2].courseCode, 'CHEM 112');
+  assert.equal(extracted[2].isRetake, true);
+
+  // Deduplicates against stored Canvas/manual exam on the same date/subject while preserving location
+  const storedExams = [
+    {
+      id: 'canvas-math-final',
+      courseCode: 'MATH 240',
+      courseName: 'Linear Algebra',
+      title: 'Linear Algebra Written Exam',
+      dateTime: '2026-12-16T09:00:00',
+      isRetake: false,
+      source: 'canvas' as const,
+    },
+  ];
+
+  const merged = mergeCalendarAndStoredExams(
+    storedExams,
+    calendarEvents,
+    modules,
+    new Set(['cal-exam-te-3'])
+  );
+  assert.equal(merged.length, 2);
+  const mathMerged = merged.find((e) => e.subjectId === 'sub-math');
+  assert.equal(mathMerged?.location, 'Therm 1');
+  assert.equal(merged.some((e) => e.id === 'cal-exam-te-3'), false);
+});
+
+test('normalizeParsedAcademicModules and groupModuleSubjects group linked pass/fail EC subjects cleanly', async () => {
+  const { groupModuleSubjects } = await import('./schedule');
+  const parsed = normalizeParsedAcademicModules([
+    {
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      subjects: [
+        { code: 'SE 101', name: 'Sensors & Interfacing', ecs: 4, linkGroup: 'linked-1' },
+        { code: 'SE 102', name: 'Academic Skills', ecs: 2, linkGroup: 'orphan-solo' },
+        { code: 'SE 103', name: 'Embedded Systems Project', ecs: 6, linkGroup: 'linked-1' },
+        { code: 'SE 104', name: 'Signal Processing', ecs: 3 },
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.length, 1);
+  // Linked subjects are ordered contiguously and orphan singleton linkGroup is cleared
+  assert.deepEqual(
+    parsed[0].subjects.map((s) => s.code),
+    ['SE 101', 'SE 103', 'SE 102', 'SE 104']
+  );
+  assert.equal(parsed[0].subjects[2].linkGroup, undefined);
+
+  const clusters = groupModuleSubjects(parsed[0].subjects);
+  assert.equal(clusters.length, 3);
+  assert.equal(clusters[0].isLinked, true);
+  assert.equal(clusters[0].combinedEcs, 10);
+  assert.deepEqual(
+    clusters[0].subjects.map((s) => s.code),
+    ['SE 101', 'SE 103']
+  );
+  assert.equal(clusters[1].isLinked, false);
+  assert.equal(clusters[2].isLinked, false);
+});
+
+test('resolveAssignmentCompletion classifies completed assignments as Submitted or Submitted late instead of Overdue', async () => {
+  const { resolveAssignmentCompletion } = await import('./schedule');
+
+  const assignmentOnTime = {
+    id: 'a-1',
+    courseId: 'CS 301',
+    courseName: 'Algorithms',
+    courseCode: 'CS 301',
+    title: 'Lab 4: Shortest-Path Heap Benchmarks',
+    dueAt: '2026-12-10T23:59:00',
+    pointsPossible: 100,
+    rawDescription: '',
+    plainDescription: '',
+    hasDescription: false,
+    source: 'canvas' as const,
+  };
+
+  const assignmentLate = {
+    ...assignmentOnTime,
+    id: 'a-2',
+    courseCode: 'MATH 240',
+    courseName: 'Linear Algebra',
+    title: 'Problem Set 6',
+    dueAt: '2026-12-09T17:00:00',
+  };
+
+  const assignmentOpen = {
+    ...assignmentOnTime,
+    id: 'a-3',
+    title: 'Unfinished Lab 5',
+    dueAt: '2026-12-08T17:00:00',
+  };
+
+  const tasks = [
+    {
+      id: 't-1',
+      title: 'CS 301: Lab 4: Shortest-Path Heap Benchmarks',
+      completed: true,
+      completedAt: '2026-12-10T20:15:00',
+      category: 'study_uni' as const,
+      workType: 'assignment' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-10T20:15:00',
+    },
+  ];
+
+  // Even after daily To-Do clears yesterday's task, History retains completion status
+  const history = [
+    {
+      id: 't-hist-late',
+      title: 'Work · MATH 240: Problem Set 6',
+      category: 'study_uni' as const,
+      workType: 'assignment' as const,
+      completedAt: '2026-12-10T09:00:00',
+    },
+  ];
+
+  const onTimeStatus = resolveAssignmentCompletion(assignmentOnTime, tasks, history);
+  assert.equal(onTimeStatus.isCompleted, true);
+  assert.equal(onTimeStatus.statusLabel, 'Submitted');
+
+  const lateStatus = resolveAssignmentCompletion(assignmentLate, tasks, history);
+  assert.equal(lateStatus.isCompleted, true);
+  assert.equal(lateStatus.statusLabel, 'Submitted late');
+
+  const openStatus = resolveAssignmentCompletion(assignmentOpen, tasks, history);
+  assert.equal(openStatus.isCompleted, false);
+
+  const directOnTime = resolveAssignmentCompletion(
+    {
+      ...assignmentOnTime,
+      submitted: true,
+      submittedAt: '2026-12-10T18:00:00',
+    },
+    [],
+    []
+  );
+  assert.equal(directOnTime.isCompleted, true);
+  assert.equal(directOnTime.statusLabel, 'Submitted');
+
+  const directLate = resolveAssignmentCompletion(
+    {
+      ...assignmentLate,
+      submitted: true,
+      submittedAt: '2026-12-11T08:00:00',
+    },
+    [],
+    []
+  );
+  assert.equal(directLate.isCompleted, true);
+  assert.equal(directLate.statusLabel, 'Submitted late');
+});
+
+test('createPreviewCalendarEvents does not auto-plot study, work, or exam prep blocks onto the schedule', async () => {
+  const { createPreviewCalendarEvents } = await import('../data/previewData');
+  const events = createPreviewCalendarEvents();
+  const autoPlanned = events.filter((ev) => Boolean(ev.workType));
+  assert.equal(autoPlanned.length, 0);
+});
+
+test('completed assignments stay visible in Upcoming for at least a day and sync to History', async () => {
+  const {
+    isAssignmentVisibleInUpcoming,
+    syncCompletedAssignmentsToHistory,
+  } = await import('./schedule');
+
+  const now = new Date('2026-12-21T12:00:00');
+
+  assert.equal(
+    isAssignmentVisibleInUpcoming(
+      { isCompleted: false },
+      now
+    ),
+    true
+  );
+
+  // Completed 20 hours ago on previous calendar day -> still within 24h, stays visible
+  assert.equal(
+    isAssignmentVisibleInUpcoming(
+      {
+        isCompleted: true,
+        statusLabel: 'Submitted',
+        completedAt: '2026-12-20T16:00:00',
+      },
+      now
+    ),
+    true
+  );
+
+  // Completed 30 hours ago on previous calendar day -> hidden from Upcoming
+  assert.equal(
+    isAssignmentVisibleInUpcoming(
+      {
+        isCompleted: true,
+        statusLabel: 'Submitted',
+        completedAt: '2026-12-20T06:00:00',
+      },
+      now
+    ),
+    false
+  );
+
+  const assignment = {
+    id: 'a-sync-1',
+    courseId: 'CS 301',
+    courseCode: 'CS 301',
+    courseName: 'Algorithms',
+    title: 'Lab 4 Benchmarks',
+    dueAt: '2026-12-22T23:59:00',
+    pointsPossible: 100,
+    rawDescription: '',
+    plainDescription: '',
+    hasDescription: false,
+    submitted: true,
+    submittedAt: '2026-12-21T10:30:00',
+    source: 'canvas' as const,
+  };
+
+  const added = syncCompletedAssignmentsToHistory([assignment], []);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].id, 'assign-hist-a-sync-1');
+  assert.equal(added[0].workType, 'submission');
+  assert.equal(added[0].notes, 'CS 301');
+
+  // Calling again with no change returns identical array reference
+  assert.equal(syncCompletedAssignmentsToHistory([assignment], added), added);
+
+  // Unchecking removes it from History
+  const removed = syncCompletedAssignmentsToHistory(
+    [{ ...assignment, submitted: false, submittedAt: undefined }],
+    added
+  );
+  assert.equal(removed.length, 0);
+});
+
+test('ensureDistinctSubjectColors and formatSubjectDisplayLabel keep colors unique and labels non-repeating', async () => {
+  const {
+    ensureDistinctSubjectColors,
+    formatSubjectDisplayLabel,
+    getGoogleColorHex,
+  } = await import('./schedule');
+
+  const rebalanced = ensureDistinctSubjectColors([
+    {
+      id: 'mod-smart',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 's1', code: 'SE LEC', name: 'SE Lectures', ecs: 1.5, colorId: '2' },
+        { id: 's2', code: 'PPC', name: 'Programming', ecs: 2.5, colorId: '2' },
+        { id: 's3', code: 'PROF DEV', name: 'Professional Development', ecs: 1, colorId: '11' },
+      ],
+    },
+  ]);
+
+  const colors = rebalanced[0].subjects.map((s) => s.colorId);
+  assert.equal(new Set(colors).size, 3);
+  assert.equal(colors.includes('11'), false); // Exam crimson never used for subjects
+  assert.notEqual(getGoogleColorHex('2'), getGoogleColorHex('10'));
+
+  const same = formatSubjectDisplayLabel({
+    code: 'SMART ENVIRONMENTS LECTURES',
+    name: 'Smart Environments Lectures',
+  });
+  assert.equal(same.isSame, true);
+  assert.equal(same.primary, 'Smart Environments Lectures');
+  assert.equal(same.secondary, undefined);
+
+  const distinct = formatSubjectDisplayLabel({
+    code: 'CS 301',
+    name: 'Algorithms',
+  });
+  assert.equal(distinct.isSame, false);
+  assert.equal(distinct.primary, 'CS 301');
+  assert.equal(distinct.secondary, 'Algorithms');
+});
+
+test('computeWeeklyProgress aggregates tasks, history, and assignments without double counting', async () => {
+  const { computeWeeklyProgress } = await import('./schedule');
+  const now = new Date('2026-12-22T12:00:00');
+  const week = getWeekDates(now); // Sun Dec 20 – Sat Dec 26
+
+  const tasks = [
+    {
+      id: 't-done',
+      title: 'Finish reading',
+      completed: true,
+      completedAt: '2026-12-21T15:00:00',
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-21T15:00:00',
+    },
+    {
+      id: 't-open',
+      title: 'Buy oats',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-22T09:00:00',
+    },
+  ];
+
+  const assignments = [
+    {
+      id: 'a-done',
+      courseId: 'CS 301',
+      courseCode: 'CS 301',
+      courseName: 'Algorithms',
+      title: 'Lab 4',
+      dueAt: '2026-12-23T23:59:00',
+      pointsPossible: 100,
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      submitted: true,
+      submittedAt: '2026-12-22T10:00:00',
+      source: 'canvas' as const,
+    },
+    {
+      id: 'a-open',
+      courseId: 'MATH 240',
+      courseCode: 'MATH 240',
+      courseName: 'Linear Algebra',
+      title: 'Quiz 8',
+      dueAt: '2026-12-24T17:00:00',
+      pointsPossible: 25,
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      source: 'canvas' as const,
+    },
+  ];
+
+  // Duplicate history entries for t-done and a-done plus one older archived task
+  const history = [
+    {
+      id: 't-done',
+      title: 'Finish reading',
+      category: 'daily_life' as const,
+      completedAt: '2026-12-21T15:00:00',
+    },
+    {
+      id: 'assign-hist-a-done',
+      title: 'Lab 4',
+      category: 'study_uni' as const,
+      workType: 'submission' as const,
+      completedAt: '2026-12-22T10:00:00',
+    },
+    {
+      id: 't-archived',
+      title: 'Pay rent',
+      category: 'daily_life' as const,
+      completedAt: '2026-12-20T18:00:00',
+    },
+  ];
+
+  const summary = computeWeeklyProgress(week, tasks, history, assignments, now);
+  assert.equal(summary.days.length, 7);
+  assert.equal(summary.totalCompleted, 3); // t-archived (Sun) + t-done (Mon) + a-done (Tue)
+  assert.equal(summary.totalItems, 5); // + t-open (Tue) + a-open (Thu)
+  assert.equal(summary.percentage, 60);
+
+  // Sun Dec 20
+  assert.equal(summary.days[0].completed, 1);
+  // Mon Dec 21
+  assert.equal(summary.days[1].completed, 1);
+  // Tue Dec 22
+  assert.equal(summary.days[2].completed, 1);
+  assert.equal(summary.days[2].remaining, 1);
+  // Thu Dec 24
+  assert.equal(summary.days[4].remaining, 1);
+});
+
+test('buildMonotoneCubicPath handles 0, 1, 2, and multi-point curves cleanly', async () => {
+  const { buildMonotoneCubicPath } = await import('./schedule');
+  assert.equal(buildMonotoneCubicPath([]), '');
+  assert.equal(buildMonotoneCubicPath([{ x: 10, y: 20 }]), '');
+  assert.equal(
+    buildMonotoneCubicPath([
+      { x: 0, y: 10 },
+      { x: 50, y: 40 },
+    ]),
+    'M 0.00 10.00 L 50.00 40.00'
+  );
+  const cubic = buildMonotoneCubicPath([
+    { x: 0, y: 100 },
+    { x: 50, y: 40 },
+    { x: 100, y: 80 },
+    { x: 150, y: 20 },
+  ]);
+  assert.ok(cubic.startsWith('M 0.00 100.00 C '));
+  assert.equal((cubic.match(/ C /g) ?? []).length, 3);
+});
+
+test('computeDailyHabitProgress calculates scheduled vs completed percentage per weekday', async () => {
+  const { computeDailyHabitProgress } = await import('./schedule');
+  const habits = [
+    { id: 'h-daily', name: 'Routine', days: [0, 1, 2, 3, 4, 5, 6] },
+    { id: 'h-tue-fri', name: 'Trash', days: [2, 5] },
+    { id: 'h-sat', name: 'Gym', days: [6] },
+  ];
+
+  // Tuesday Dec 22, 2026 -> 2 scheduled (h-daily, h-tue-fri)
+  const tue = new Date('2026-12-22T12:00:00');
+  const wed = new Date('2026-12-23T12:00:00');
+  const sat = new Date('2026-12-26T12:00:00');
+
+  const logs = {
+    '2026-12-22': ['h-daily'],
+    '2026-12-23': ['h-daily', 'h-tue-fri'], // off-schedule item shouldn't inflate denominator
+    '2026-12-26': ['h-daily', 'h-sat'],
+  };
+
+  assert.deepEqual(computeDailyHabitProgress(tue, habits, logs), {
+    scheduled: 2,
+    completed: 1,
+    percentage: 50,
+  });
+  assert.deepEqual(computeDailyHabitProgress(wed, habits, logs), {
+    scheduled: 1,
+    completed: 1,
+    percentage: 100,
+  });
+  assert.deepEqual(computeDailyHabitProgress(sat, habits, logs), {
+    scheduled: 2,
+    completed: 2,
+    percentage: 100,
+  });
+});
+
+test('computeDailyHabitProgress and computeWeeklyHabitProgress exclude paused days off', async () => {
+  const { computeDailyHabitProgress, computeWeeklyHabitProgress } = await import('./schedule');
+  const habits = [
+    { id: 'h-daily', name: 'Routine', days: [0, 1, 2, 3, 4, 5, 6] },
+    { id: 'h-tue', name: 'Trash', days: [2] },
+  ];
+  const mon = new Date('2026-12-21T12:00:00');
+  const tue = new Date('2026-12-22T12:00:00');
+  const wed = new Date('2026-12-23T12:00:00');
+  const logs = {
+    '2026-12-21': ['h-daily'],
+  };
+  const pausedDates = ['2026-12-22'];
+
+  assert.deepEqual(computeDailyHabitProgress(tue, habits, logs, pausedDates), {
+    scheduled: 0,
+    completed: 0,
+    percentage: 0,
+    isPaused: true,
+  });
+  assert.deepEqual(computeWeeklyHabitProgress([mon, tue, wed], habits, logs, pausedDates), {
+    scheduled: 2, // mon (1) + wed (1); tue (2) excluded
+    completed: 1,
+    percentage: 50,
+    pausedDaysCount: 1,
+  });
+
+  // Open-ended pause starting Tuesday automatically excludes Tue & Wed while keeping Mon
+  assert.deepEqual(computeWeeklyHabitProgress([mon, tue, wed], habits, logs, [], '2026-12-22'), {
+    scheduled: 1,
+    completed: 1,
+    percentage: 100,
+    pausedDaysCount: 2,
+  });
+});
+
+test('computeMindsetWeekdayAverages computes per-weekday averages from all-time logs', async () => {
+  const { computeMindsetWeekdayAverages } = await import('./schedule');
+  const logs = [
+    { date: '2026-12-14', energy: 8, focus: 6, motivation: 7 }, // Mon
+    { date: '2026-12-21', energy: 6, focus: 8, motivation: 5 }, // Mon
+    { date: '2026-12-22', energy: 9, focus: 9, motivation: 10 }, // Tue
+  ];
+
+  const avgs = computeMindsetWeekdayAverages(logs);
+  assert.equal(avgs.length, 7);
+  assert.deepEqual(avgs[0], {
+    weekday: 0,
+    label: 'Sun',
+    count: 0,
+    energy: null,
+    focus: null,
+    motivation: null,
+  });
+  assert.deepEqual(avgs[1], {
+    weekday: 1,
+    label: 'Mon',
+    count: 2,
+    energy: 7,
+    focus: 7,
+    motivation: 6,
+  });
+  assert.deepEqual(avgs[2], {
+    weekday: 2,
+    label: 'Tue',
+    count: 1,
+    energy: 9,
+    focus: 9,
+    motivation: 10,
+  });
+});
+
+test('per-date habit schedule overrides adjust individual dates without altering default weekdays', async () => {
+  const {
+    computeDailyHabitProgress,
+    getFourWeekDates,
+    getHabitScheduleOverrideKey,
+    isHabitScheduledOnDate,
+  } = await import('./schedule');
+
+  const habits = [
+    { id: 'h-trash', name: 'Trash', days: [2, 5] }, // Default Tue/Fri
+  ];
+  const wed = new Date('2026-12-23T12:00:00');
+  const fri = new Date('2026-12-25T12:00:00');
+  const overrides = {
+    [getHabitScheduleOverrideKey('h-trash', '2026-12-23')]: true,  // Add Wed this week only
+    [getHabitScheduleOverrideKey('h-trash', '2026-12-25')]: false, // Skip Fri this week only
+  };
+
+  assert.equal(isHabitScheduledOnDate(habits[0], wed, overrides), true);
+  assert.equal(isHabitScheduledOnDate(habits[0], fri, overrides), false);
+  assert.deepEqual(
+    computeDailyHabitProgress(wed, habits, { '2026-12-23': ['h-trash'] }, [], null, overrides),
+    { scheduled: 1, completed: 1, percentage: 100 }
+  );
+  assert.deepEqual(
+    computeDailyHabitProgress(fri, habits, {}, [], null, overrides),
+    { scheduled: 0, completed: 0, percentage: 0 }
+  );
+
+  const weeks = getFourWeekDates(wed);
+  assert.equal(weeks.length, 4);
+  assert.equal(weeks.every((w) => w.length === 7), true);
+});
+
+test('computeMindsetWeekdayPercentages returns a simple percentage per day of week', async () => {
+  const { computeMindsetWeekdayPercentages } = await import('./schedule');
+  const logs = [
+    { date: '2026-12-20', energy: 6, focus: 5, motivation: 5 }, // Sun -> 16/30 = 53.3% -> 53%
+    { date: '2026-12-21', energy: 4, focus: 6, motivation: 7 }, // Mon -> 17/30 = 56.7% -> 57%
+    { date: '2026-12-28', energy: 10, focus: 10, motivation: 10 }, // Mon -> 100%, avg Mon = 78%
+  ];
+  const rows = computeMindsetWeekdayPercentages(logs);
+  assert.equal(rows.length, 7);
+  assert.equal(rows[0].fullLabel, 'Sunday');
+  assert.equal(rows[0].percentage, 53);
+  assert.equal(rows[1].fullLabel, 'Monday');
+  assert.equal(rows[1].percentage, 78);
+  assert.equal(rows[2].percentage, null);
+});
+
+test('stripAcademicTitlePrefix and stripAutoModuleSummary keep assignment names first and remove EC clutter', async () => {
+  const { stripAcademicTitlePrefix, stripAutoModuleSummary } = await import('./schedule');
+
+  assert.equal(
+    stripAcademicTitlePrefix(
+      'Work · MATHEMATICS 2: czxc',
+      { code: 'MATHEMATICS 2', name: 'Mathematics 2' },
+      { stripSubject: true }
+    ),
+    'czxc'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix(
+      'Work · INTERACTIVE VISUALISATION: ouo',
+      null,
+      { stripSubject: true }
+    ),
+    'ouo'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix(
+      'Study · CS 301: Midterm Prep',
+      { code: 'CS 301', name: 'Algorithms' },
+      { stripSubject: true }
+    ),
+    'Midterm Prep'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix(
+      'CS 301: Review Lecture 7 slides',
+      { code: 'CS 301', name: 'Algorithms' },
+      { stripSubject: true }
+    ),
+    'Review Lecture 7 slides'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix(
+      'CS 301: Algorithms Lecture',
+      { code: 'CS 301', name: 'Algorithms' },
+      { stripSubject: false }
+    ),
+    'CS 301: Algorithms Lecture'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix('Prep: Final Exam', null, { stripSubject: true }),
+    'Prep: Final Exam'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix('czxc', { code: 'MATHEMATICS 2' }, { stripSubject: true }),
+    'czxc'
+  );
+  assert.equal(
+    stripAcademicTitlePrefix('Work · ', null, { stripSubject: true }),
+    'Work ·'
+  );
+
+  assert.equal(
+    stripAutoModuleSummary('Module 2: Smart Environments (15 EC) · MATHEMATICS 2 (2.5 EC)'),
+    undefined
+  );
+  assert.equal(
+    stripAutoModuleSummary(
+      'Module 2: Smart Environments (15 EC) · MATHEMATICS 2 (2.5 EC)\nFinish exercises 1-4'
+    ),
+    'Finish exercises 1-4'
+  );
+  assert.equal(stripAutoModuleSummary(undefined), undefined);
+});
+
+test('inferEventContext keeps fitness and hobby classes as General daily_life events', async () => {
+  const { inferEventContext, GENERAL_EVENT_COLOR_ID } = await import('./schedule');
+  for (const label of ['Yoga class', 'Spin class at gym', 'Cooking class', 'Dentist Visit']) {
+    const ctx = inferEventContext(label, []);
+    assert.equal(ctx.category, 'daily_life', `Expected ${label} to stay daily_life`);
+    assert.equal(ctx.colorId, GENERAL_EVENT_COLOR_ID);
+    assert.equal(ctx.workType, undefined);
+  }
+  const uniCtx = inferEventContext('Algorithms class review', []);
+  assert.equal(uniCtx.category, 'study_uni');
+});
+

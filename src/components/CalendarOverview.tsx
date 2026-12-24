@@ -1,0 +1,1253 @@
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  GraduationCap,
+  MapPin,
+  Maximize2,
+  Minimize2,
+  PenLine,
+  RefreshCw,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { FinishFlagIcon, WorkTypeIcon } from './WorkTypeIcon';
+import type {
+  AcademicModule,
+  CalendarEventItem,
+  CanvasAssignmentItem,
+  TodoTaskItem,
+} from '../types';
+import {
+  addMinutesToTimeString,
+  buildSubmissionCalendarEvents,
+  computeDayEventLayout,
+  formatEventTimeRange,
+  getRangeForCalendarView,
+  getWeekDates,
+  isTaskAlreadyOnCalendar,
+  isTaskVisibleInActiveList,
+  matchSubjectInModules,
+  stripAcademicTitlePrefix,
+  stripAutoModuleSummary,
+  toLocalDateKey,
+} from '../utils/schedule';
+
+export type CalendarViewMode = 'week' | 'day';
+
+interface CalendarOverviewProps {
+  events: CalendarEventItem[];
+  calendarTasks?: TodoTaskItem[];
+  submissionAssignments?: CanvasAssignmentItem[];
+  modules?: AcademicModule[];
+  todayKey?: string;
+  isLoading: boolean;
+  isConnected: boolean;
+  onRefresh: (range?: { timeMin: string; timeMax: string }) => void;
+  onRangeChange: (range: { timeMin: string; timeMax: string }) => void;
+  onOpenNewEvent: (prefill?: {
+    date?: string;
+    startTime?: string;
+    endTime?: string;
+  }) => void;
+  onRequestDeleteEvent: (event: CalendarEventItem) => void;
+}
+
+const START_HOUR = 6;
+const END_HOUR = 24;
+const COMPACT_HOUR_HEIGHT_PX = 32;
+const EXPANDED_HOUR_HEIGHT_PX = 58;
+const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i);
+
+const CALM_EVENT_PALETTE: Record<
+  string,
+  { bg: string; border: string; text: string; swatch: string }
+> = {
+  '1': {
+    bg: 'bg-[#EEF0F6] dark:bg-[#232734]',
+    border: 'border-[#C7CEE0] dark:border-[#3A4256]',
+    text: 'text-[#283044] dark:text-[#E6EAF5]',
+    swatch: '#546194',
+  },
+  '2': {
+    bg: 'bg-[#EAF3EE] dark:bg-[#172B22]',
+    border: 'border-[#A7D0BA] dark:border-[#2B5340]',
+    text: 'text-[#18402C] dark:text-[#CBE8D8]',
+    swatch: '#2E7D5B',
+  },
+  '3': {
+    bg: 'bg-[#F3EEF8] dark:bg-[#271F33]',
+    border: 'border-[#D1BDE8] dark:border-[#493763]',
+    text: 'text-[#442B61] dark:text-[#E4D5F6]',
+    swatch: '#6D4596',
+  },
+  '4': {
+    bg: 'bg-[#FAEEED] dark:bg-[#311F1F]',
+    border: 'border-[#E6BEB9] dark:border-[#5D3633]',
+    text: 'text-[#662621] dark:text-[#F4D5D2]',
+    swatch: '#A94942',
+  },
+  '5': {
+    bg: 'bg-[#FAF5E6] dark:bg-[#2D2718]',
+    border: 'border-[#E4D198] dark:border-[#594B27]',
+    text: 'text-[#544211] dark:text-[#F2E4BA]',
+    swatch: '#9A7B1C',
+  },
+  '6': {
+    bg: 'bg-[#FBF1E8] dark:bg-[#302218]',
+    border: 'border-[#E8C4A4] dark:border-[#5D3E26]',
+    text: 'text-[#613414] dark:text-[#F5DAC3]',
+    swatch: '#B85B27',
+  },
+  '7': {
+    bg: 'bg-[#E8F3F8] dark:bg-[#182A34]',
+    border: 'border-[#A6CFE2] dark:border-[#2A4E61]',
+    text: 'text-[#154358] dark:text-[#C8E6F4]',
+    swatch: '#247BA0',
+  },
+  '8': {
+    bg: 'bg-[#F1F2F4] dark:bg-[#20232A]',
+    border: 'border-[#D4D6DC] dark:border-[#363B46]',
+    text: 'text-[#2D3038] dark:text-[#E2E5EC]',
+    swatch: '#64748B',
+  },
+  '9': {
+    bg: 'bg-[#EAEFF8] dark:bg-[#1B2538]',
+    border: 'border-[#AFC2E3] dark:border-[#2F4368]',
+    text: 'text-[#1D355E] dark:text-[#CFDEF5]',
+    swatch: '#2B5B9E',
+  },
+  '10': {
+    bg: 'bg-[#E7F2EC] dark:bg-[#152B21]',
+    border: 'border-[#9CCAB3] dark:border-[#28533E]',
+    text: 'text-[#153E2B] dark:text-[#C4E7D5]',
+    swatch: '#1F6E4A',
+  },
+  '11': {
+    bg: 'bg-[#FCEEEE] dark:bg-[#341C1E]',
+    border: 'border-[#E7B5B5] dark:border-[#683034]',
+    text: 'text-[#771E1E] dark:text-[#F8CCCC]',
+    swatch: '#B42323',
+  },
+  default: {
+    bg: 'bg-[#EAEFF8] dark:bg-[#1B2538]',
+    border: 'border-[#AFC2E3] dark:border-[#2F4368]',
+    text: 'text-[#1D355E] dark:text-[#CFDEF5]',
+    swatch: '#2B5B9E',
+  },
+};
+
+const STUDY_LIGHTER_PALETTE: Record<
+  string,
+  { bg: string; border: string; text: string; swatch: string }
+> = {
+  '9': {
+    bg: 'bg-[#F4F7FC] dark:bg-[#182030]',
+    border: 'border-[#C7D5EC] dark:border-[#2B3B59]',
+    text: 'text-[#2C4775] dark:text-[#C2D2EE]',
+    swatch: '#7FA7DB',
+  },
+  '7': {
+    bg: 'bg-[#F3F9FC] dark:bg-[#16232B]',
+    border: 'border-[#C1DFEC] dark:border-[#264454]',
+    text: 'text-[#225066] dark:text-[#BEE0EE]',
+    swatch: '#7EC2DE',
+  },
+  '2': {
+    bg: 'bg-[#F3F9F5] dark:bg-[#16241D]',
+    border: 'border-[#C1DEC9] dark:border-[#284736]',
+    text: 'text-[#244E38] dark:text-[#C0E2CE]',
+    swatch: '#84C9A8',
+  },
+  '10': {
+    bg: 'bg-[#F3F9F5] dark:bg-[#16241D]',
+    border: 'border-[#C1DEC9] dark:border-[#284736]',
+    text: 'text-[#244E38] dark:text-[#C0E2CE]',
+    swatch: '#6EC097',
+  },
+  '3': {
+    bg: 'bg-[#F8F5FC] dark:bg-[#221B2B]',
+    border: 'border-[#DDD0EC] dark:border-[#3F3153]',
+    text: 'text-[#4E356B] dark:text-[#DAC9EE]',
+    swatch: '#AE92CE',
+  },
+  '5': {
+    bg: 'bg-[#FCF9EF] dark:bg-[#272215]',
+    border: 'border-[#EBE0B7] dark:border-[#4A4022]',
+    text: 'text-[#5E4D1B] dark:text-[#ECE0B6]',
+    swatch: '#D4BB67',
+  },
+  '6': {
+    bg: 'bg-[#FCF7F2] dark:bg-[#291F17]',
+    border: 'border-[#EED7C2] dark:border-[#4D3725]',
+    text: 'text-[#69411F] dark:text-[#EDD4BE]',
+    swatch: '#DDA077',
+  },
+  '4': {
+    bg: 'bg-[#FCF5F4] dark:bg-[#2A1B1B]',
+    border: 'border-[#EED0CD] dark:border-[#4E2F2D]',
+    text: 'text-[#6D322D] dark:text-[#EECAC6]',
+    swatch: '#DC908A',
+  },
+  '1': {
+    bg: 'bg-[#F5F6FA] dark:bg-[#1F222E]',
+    border: 'border-[#D8DCEB] dark:border-[#363B4F]',
+    text: 'text-[#39415A] dark:text-[#D5DBEA]',
+    swatch: '#95A2D3',
+  },
+  default: {
+    bg: 'bg-[#F3F9FC] dark:bg-[#16232B]',
+    border: 'border-[#C1DFEC] dark:border-[#264454]',
+    text: 'text-[#225066] dark:text-[#BEE0EE]',
+    swatch: '#7FA7DB',
+  },
+};
+
+function formatHourLabel(hour24: number): string {
+  if (hour24 === 24) return '11:59 PM';
+  if (hour24 === 0) return '12 AM';
+  if (hour24 < 12) return `${hour24} AM`;
+  if (hour24 === 12) return '12 PM';
+  return `${hour24 - 12} PM`;
+}
+
+function formatDateRangeTitle(anchorDate: Date, mode: CalendarViewMode): string {
+  if (mode === 'day') {
+    return anchorDate.toLocaleDateString([], {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
+  const week = getWeekDates(anchorDate);
+  const first = week[0];
+  const last = week[6];
+  const sameMonth = first.getMonth() === last.getMonth();
+  if (sameMonth) {
+    return `${first.toLocaleDateString([], { month: 'short' })} ${first.getDate()} – ${last.getDate()}, ${last.getFullYear()}`;
+  }
+  return `${first.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${last.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`;
+}
+
+function formatCompactEventTime(ev: CalendarEventItem): string {
+  if (ev.isReminder) return 'Day reminder';
+  if (ev.isAllDay) return 'All day';
+  const startDt = new Date(ev.start);
+  const endDt = new Date(ev.end);
+  const shortTime = (d: Date, includePeriod: boolean) => {
+    const h24 = d.getHours();
+    const m = d.getMinutes();
+    const period = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    const minStr = m === 0 ? '' : `:${String(m).padStart(2, '0')}`;
+    return includePeriod ? `${h12}${minStr} ${period}` : `${h12}${minStr}`;
+  };
+
+  if (ev.workType === 'submission' && !Number.isNaN(endDt.getTime())) {
+    return `Due ${shortTime(endDt, true)}`;
+  }
+  if (Number.isNaN(startDt.getTime())) return ev.start;
+  if (Number.isNaN(endDt.getTime())) return shortTime(startDt, true);
+
+  const samePeriod = (startDt.getHours() >= 12) === (endDt.getHours() >= 12);
+  return `${shortTime(startDt, !samePeriod)}–${shortTime(endDt, true)}`;
+}
+
+function getHoverCardStyle(rect: DOMRect): {
+  top?: string;
+  bottom?: string;
+  left: string;
+} {
+  const cardW = 296;
+  const margin = 14;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+
+  let left = rect.right + 10;
+  if (left + cardW > vw - margin) {
+    left = rect.left - cardW - 10;
+  }
+  left = Math.max(margin, Math.min(vw - cardW - margin, left));
+
+  if (rect.top > vh * 0.55) {
+    const bottom = Math.max(margin, vh - rect.bottom);
+    return { bottom: `${bottom}px`, left: `${left}px` };
+  }
+  const top = Math.max(margin, rect.top);
+  return { top: `${top}px`, left: `${left}px` };
+}
+
+type EventSymbolKind =
+  | 'class'
+  | 'study'
+  | 'work'
+  | 'submission'
+  | 'exam'
+  | 'general';
+
+const CLASS_TITLE_RE =
+  /\b(lecture|seminar|tutorial|colloquium|practicum|workshop)\b/i;
+
+function getEventSymbolKind(ev: CalendarEventItem): EventSymbolKind {
+  if (ev.workType === 'test') return 'exam';
+  if (ev.workType === 'submission') return 'submission';
+  const isLegacyWork = /^Work\s*[·:]/i.test(ev.title);
+  const isLegacyStudy = /^Study\s*[·:]/i.test(ev.title);
+  const isGeneralColor = ev.colorId === '8' && !ev.workType && !isLegacyWork && !isLegacyStudy;
+  if (
+    !isGeneralColor &&
+    ev.colorId !== '8' &&
+    ev.workType !== 'study' &&
+    (Boolean(ev.recurrenceRule) ||
+      (CLASS_TITLE_RE.test(ev.title) && !isLegacyWork && !isLegacyStudy))
+  ) {
+    return 'class';
+  }
+  if (ev.workType === 'assignment' || isLegacyWork) return 'work';
+  if (ev.workType === 'study' || isLegacyStudy) return 'study';
+  return 'general';
+}
+
+function renderEventSymbol(
+  kind: EventSymbolKind,
+  swatchColor: string,
+  size: 'sm' | 'md'
+) {
+  if (kind === 'study') {
+    return (
+      <WorkTypeIcon
+        workType="study"
+        color={swatchColor}
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-2.5 h-2.5 mt-[2px]'}`}
+      />
+    );
+  }
+  if (kind === 'work') {
+    return (
+      <WorkTypeIcon
+        workType="assignment"
+        color={swatchColor}
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-2.5 h-2.5 mt-[2px]'}`}
+      />
+    );
+  }
+  if (kind === 'submission') {
+    return (
+      <WorkTypeIcon
+        workType="submission"
+        color={swatchColor}
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-2.5 h-2.5 mt-[2px]'}`}
+      />
+    );
+  }
+  if (kind === 'exam') {
+    return (
+      <WorkTypeIcon
+        workType="test"
+        color={swatchColor}
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-3 h-3 mt-[1.5px]'}`}
+      />
+    );
+  }
+  if (kind === 'class') {
+    return (
+      <span
+        aria-hidden="true"
+        style={{ backgroundColor: swatchColor }}
+        className={`rounded-[2px] shrink-0 ${
+          size === 'md' ? 'w-2.5 h-2.5 mt-[4px]' : 'w-1.5 h-1.5 mt-[4px]'
+        }`}
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={`rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8] shrink-0 ${
+        size === 'md' ? 'w-2.5 h-2.5 mt-[4px]' : 'w-1.5 h-1.5 mt-[4px]'
+      }`}
+    />
+  );
+}
+
+function resolveEventDisplay(
+  ev: CalendarEventItem,
+  modules: AcademicModule[],
+  calendarTasks: TodoTaskItem[] = []
+): {
+  symbolKind: EventSymbolKind;
+  displayTitle: string;
+  metaLabel: string | null;
+  cleanDescription?: string;
+} {
+  const cleanDescription = stripAutoModuleSummary(ev.description);
+  const symbolKind = getEventSymbolKind(ev);
+
+  if (symbolKind === 'class') {
+    const matched = matchSubjectInModules(`${ev.title} ${ev.description ?? ''}`, modules);
+    const subjectLabel = (
+      ev.subjectLabel ||
+      matched?.subject.name ||
+      matched?.subject.code ||
+      ''
+    ).trim();
+    return {
+      symbolKind,
+      displayTitle: ev.title,
+      metaLabel: subjectLabel ? `${subjectLabel} · Class` : 'Class',
+      cleanDescription,
+    };
+  }
+
+  if (symbolKind === 'general') {
+    return {
+      symbolKind,
+      displayTitle: ev.title,
+      metaLabel: 'General',
+      cleanDescription,
+    };
+  }
+
+  const linkedTask = calendarTasks.find(
+    (t) => t.id === ev.linkedTaskId || t.calendarEventId === ev.id
+  );
+  const matched = matchSubjectInModules(
+    `${ev.title} ${ev.description ?? ''} ${linkedTask?.title ?? ''}`,
+    modules,
+    linkedTask?.subjectId
+  );
+  const subjectLabel = (
+    ev.subjectLabel ||
+    matched?.subject.name ||
+    matched?.subject.code ||
+    ''
+  ).trim();
+
+  const displayTitle = stripAcademicTitlePrefix(
+    ev.title,
+    matched?.subject ??
+      (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
+    { stripSubject: true }
+  );
+
+  const kindLabel =
+    symbolKind === 'submission'
+      ? 'Assignment due'
+      : symbolKind === 'work'
+      ? 'Work session'
+      : symbolKind === 'exam'
+      ? 'Exam'
+      : 'Study session';
+
+  const metaLabel = subjectLabel ? `${subjectLabel} · ${kindLabel}` : kindLabel;
+
+  return { symbolKind, displayTitle, metaLabel, cleanDescription };
+}
+
+export function CalendarOverview({
+  events,
+  calendarTasks = [],
+  submissionAssignments = [],
+  modules = [],
+  todayKey: todayKeyProp,
+  isLoading,
+  isConnected,
+  onRefresh,
+  onRangeChange,
+  onOpenNewEvent,
+  onRequestDeleteEvent,
+}: CalendarOverviewProps) {
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 'day' : 'week'
+  );
+  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+  const [selectedEvent, setSelectedEvent] = useState<CalendarEventItem | null>(null);
+  const [hoveredPreview, setHoveredPreview] = useState<{
+    event: CalendarEventItem;
+    rect: DOMRect;
+  } | null>(null);
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  const clearHoverPreview = () => {
+    setHoveredPreview(null);
+  };
+
+  const showHoverPreview = (
+    event: CalendarEventItem,
+    el: HTMLElement | null
+  ) => {
+    if (!el || selectedEvent?.id === event.id) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.matchMedia('(hover: hover)').matches
+    ) {
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    setHoveredPreview({ event, rect });
+  };
+
+  useEffect(() => {
+    const clear = () => clearHoverPreview();
+    window.addEventListener('resize', clear);
+    window.addEventListener('blur', clear);
+    window.addEventListener('scroll', clear, true);
+    return () => {
+      window.removeEventListener('resize', clear);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('scroll', clear, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selectedEvent) {
+          setSelectedEvent(null);
+        } else {
+          setIsExpanded(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isExpanded, selectedEvent]);
+
+  const hourHeightPx = isExpanded ? EXPANDED_HOUR_HEIGHT_PX : COMPACT_HOUR_HEIGHT_PX;
+  const todayKey = todayKeyProp ?? toLocalDateKey(new Date());
+  const weekDates = useMemo(() => getWeekDates(anchorDate), [anchorDate]);
+  const visibleDays = useMemo(
+    () => (viewMode === 'day' ? [anchorDate] : weekDates),
+    [anchorDate, viewMode, weekDates]
+  );
+
+  const visibleEvents = events;
+
+  const submissionScheduleEvents = useMemo(
+    () =>
+      buildSubmissionCalendarEvents(
+        submissionAssignments,
+        visibleEvents,
+        calendarTasks,
+        modules
+      ),
+    [submissionAssignments, visibleEvents, calendarTasks, modules]
+  );
+
+  const eventsByDateKey = useMemo(() => {
+    const map = new Map<string, CalendarEventItem[]>();
+    for (const ev of [...visibleEvents, ...submissionScheduleEvents]) {
+      const key = toLocalDateKey(ev.start);
+      const list = map.get(key) ?? [];
+      list.push(ev);
+      map.set(key, list);
+    }
+    return map;
+  }, [visibleEvents, submissionScheduleEvents]);
+
+  const positionedByDateKey = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeDayEventLayout>>();
+    for (const day of visibleDays) {
+      const key = toLocalDateKey(day);
+      map.set(
+        key,
+        computeDayEventLayout(eventsByDateKey.get(key) ?? [], START_HOUR, END_HOUR)
+      );
+    }
+    return map;
+  }, [visibleDays, eventsByDateKey]);
+
+  // Top header day row is strictly for Daily Uni Life reminders (never Studying & Uni or Canvas deadlines)
+  const dailyTaskRemindersByDateKey = useMemo(() => {
+    const map = new Map<string, TodoTaskItem[]>();
+    for (const task of calendarTasks) {
+      if (task.category !== 'daily_life') continue;
+      if (!task.due || !isTaskVisibleInActiveList(task)) continue;
+      if (isTaskAlreadyOnCalendar(task, visibleEvents)) continue;
+      const dateKey = toLocalDateKey(task.due);
+      const list = map.get(dateKey) ?? [];
+      list.push(task);
+      map.set(dateKey, list);
+    }
+    return map;
+  }, [calendarTasks, visibleEvents]);
+
+  const currentRange = useMemo(
+    () => getRangeForCalendarView(anchorDate, viewMode),
+    [anchorDate, viewMode]
+  );
+
+  const shiftAnchor = (direction: -1 | 1) => {
+    const next = new Date(anchorDate);
+    const deltaDays = viewMode === 'day' ? direction : direction * 7;
+    next.setDate(next.getDate() + deltaDays);
+    setAnchorDate(next);
+    if (isConnected) {
+      onRangeChange(getRangeForCalendarView(next, viewMode));
+    }
+  };
+
+  const handleChangeView = (nextMode: CalendarViewMode) => {
+    setViewMode(nextMode);
+    if (isConnected) {
+      onRangeChange(getRangeForCalendarView(anchorDate, nextMode));
+    }
+  };
+
+  const handleSlotClick = (dateKey: string, hour24: number) => {
+    const startTime = `${String(hour24).padStart(2, '0')}:00`;
+    const endCalc = addMinutesToTimeString(dateKey, startTime, 60);
+    onOpenNewEvent({
+      date: dateKey,
+      startTime,
+      endTime: endCalc.time,
+    });
+  };
+
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const showNowLine =
+    nowMinutes >= START_HOUR * 60 && nowMinutes <= END_HOUR * 60;
+  const nowTopPct =
+    ((nowMinutes - START_HOUR * 60) / ((END_HOUR - START_HOUR) * 60)) * 100;
+
+  const calendarCard = (
+    <section
+      aria-label="Google Calendar Window"
+      data-testid="calendar-window"
+      className={
+        isExpanded
+          ? 'cadence-modal-in relative bg-white dark:bg-[#13161E] border-0 sm:border border-[#E5E5E3] dark:border-[#232734] rounded-none sm:rounded-xl p-4 sm:p-5 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col gap-3 w-full h-dvh sm:h-full max-w-[1680px] sm:max-h-[calc(100vh-2rem)] shadow-2xl'
+          : 'relative bg-white dark:bg-[#13161E] border border-[#E5E5E3] dark:border-[#232734] rounded-xl p-3.5 sm:p-5 flex flex-col gap-3 sm:gap-3.5'
+      }
+    >
+      {/* Unified Calendar Toolbar: balanced 2-row on iPhone, single-row on desktop */}
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-[15px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5] whitespace-nowrap mr-0.5 sm:mr-1">
+              Google Calendar
+            </h2>
+
+            <div className="flex items-center shrink-0">
+              <button
+                type="button"
+                onClick={() => shiftAnchor(-1)}
+                aria-label="Previous period"
+                className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => shiftAnchor(1)}
+                aria-label="Next period"
+                className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <span className="text-[12.5px] sm:text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F5] truncate tabular-nums">
+            {formatDateRangeTitle(anchorDate, viewMode)}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Calendar view mode"
+            className="inline-flex items-center gap-0.5 p-0.5 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded-lg shrink-0"
+          >
+            {(
+              [
+                { id: 'week', label: 'Week' },
+                { id: 'day', label: 'Day' },
+              ] as const
+            ).map((tab) => {
+              const active = viewMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleChangeView(tab.id)}
+                  className={`px-3 py-1.5 sm:px-2.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-[#252A37] text-[#18181B] dark:text-[#F4F4F5] shadow-2xs'
+                      : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {isConnected && (
+              <button
+                type="button"
+                onClick={() => onRefresh(currentRange)}
+                disabled={isLoading}
+                aria-label="Refresh Google Calendar events"
+                className="h-8 w-8 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] transition-colors cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+
+            <a
+              href="https://calendar.google.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open Google Calendar in new tab"
+              title="Open Google Calendar"
+              className="h-8 w-8 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] transition-colors shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+
+            <button
+              type="button"
+              onClick={() => {
+                clearHoverPreview();
+                setIsExpanded((v) => !v);
+              }}
+              aria-label={isExpanded ? 'Exit larger calendar view' : 'Expand calendar view'}
+              aria-expanded={isExpanded}
+              title={isExpanded ? 'Collapse view' : 'Expand view'}
+              data-testid="calendar-expand-btn"
+              className="h-8 w-8 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] transition-colors cursor-pointer shrink-0"
+            >
+              {isExpanded ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Week or Day Time-Grid (6:00 AM to 12:00 AM Midnight) */}
+      {isLoading ? (
+        <div className="space-y-2 py-3 flex-1" aria-busy="true">
+          <div className="h-8 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded animate-pulse" />
+          <div className="h-64 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded animate-pulse" />
+        </div>
+      ) : (
+        <div
+          className={`isolate flex-1 min-h-0 flex flex-col border border-[#E6E6E4] dark:border-[#232734] rounded-lg overflow-hidden bg-white dark:bg-[#0E1117] ${
+            isExpanded ? '' : 'max-h-[460px] sm:max-h-none'
+          }`}
+          data-testid="calendar-time-grid"
+        >
+          <div
+            className="overflow-y-auto overflow-x-auto flex-1 min-h-0"
+            onScroll={clearHoverPreview}
+          >
+            <div className={viewMode === 'week' ? 'min-w-[660px] lg:min-w-0' : 'w-full'}>
+            {/* Sticky Day Header */}
+            <div
+              className="sticky top-0 z-20 grid border-b border-[#E6E6E4] dark:border-[#232734] bg-[#FAFAFA] dark:bg-[#13161E]"
+              style={{
+                gridTemplateColumns: `56px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+              }}
+            >
+              <div className="border-r border-[#EAEAE8] dark:border-[#232734]" />
+              {visibleDays.map((day) => {
+                const key = toLocalDateKey(day);
+                const isToday = key === todayKey;
+                const dayEvents = eventsByDateKey.get(key) ?? [];
+                const allDayEvents = dayEvents.filter((e) => e.isAllDay && !e.workType);
+                const reminderEvents = dayEvents.filter(
+                  (e) => !e.isAllDay && e.isReminder && !e.workType
+                );
+                const dailyTasks = dailyTaskRemindersByDateKey.get(key) ?? [];
+
+                return (
+                  <div
+                    key={key}
+                    className="py-2 px-1 text-center border-r last:border-r-0 border-[#EAEAE8] dark:border-[#232734] min-w-0 transition-colors"
+                  >
+                    <div className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                      {day.toLocaleDateString([], { weekday: 'short' })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnchorDate(day);
+                        if (viewMode === 'week') setViewMode('day');
+                      }}
+                      className={`mt-0.5 inline-flex items-center justify-center w-6 h-6 text-xs font-semibold rounded-full tabular-nums cursor-pointer transition-all ${
+                        isToday
+                          ? 'bg-[#3F5E78] text-white dark:bg-[#6B8EAE] dark:text-[#0C0E13]'
+                          : 'text-[#18181B] dark:text-[#F4F4F5] hover:bg-[#EEEEEC] dark:hover:bg-[#1E222D]'
+                      }`}
+                    >
+                      {day.getDate()}
+                    </button>
+
+                    {(allDayEvents.length > 0 ||
+                      reminderEvents.length > 0 ||
+                      dailyTasks.length > 0) && (
+                      <div className="mt-1.5 space-y-1" data-testid={`day-reminders-${key}`}>
+                        {allDayEvents.slice(0, 2).map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={() => {
+                              clearHoverPreview();
+                              setSelectedEvent(ev);
+                            }}
+                            onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                            onMouseLeave={clearHoverPreview}
+                            onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                            onBlur={clearHoverPreview}
+                            className="w-full text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] font-medium rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words"
+                          >
+                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
+                              {ev.title}
+                            </span>
+                          </button>
+                        ))}
+                        {reminderEvents.slice(0, 3).map((ev) => (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            data-testid={`calendar-chip-${ev.id}`}
+                            onClick={() => {
+                              clearHoverPreview();
+                              setSelectedEvent(ev);
+                            }}
+                            onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                            onMouseLeave={clearHoverPreview}
+                            onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                            onBlur={clearHoverPreview}
+                            className="w-full flex items-start text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words"
+                          >
+                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
+                              {ev.title}
+                            </span>
+                          </button>
+                        ))}
+                        {dailyTasks.slice(0, 3).map((task) => (
+                          <div
+                            key={`vtask-${task.id}`}
+                            data-testid={`calendar-vtask-${task.id}`}
+                            title={task.title}
+                            className="w-full flex items-start text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] break-words"
+                          >
+                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
+                              {task.title}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Hourly Grid (6 AM – 11:59 PM) */}
+            <div
+              className="grid relative"
+              style={{
+                gridTemplateColumns: `56px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+                height: `${HOURS.length * hourHeightPx}px`,
+              }}
+            >
+              {/* Left Time Gutter */}
+              <div className="relative border-r border-[#EAEAE8] dark:border-[#232734] select-none bg-white dark:bg-[#0E1117]">
+                {HOURS.map((hour) => (
+                  <div
+                    key={hour}
+                    style={{ height: `${hourHeightPx}px` }}
+                    className="pr-1.5 text-right text-[10.5px] font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums"
+                  >
+                    <span
+                      className={`inline-block leading-none ${
+                        hour === START_HOUR ? 'pt-1' : '-translate-y-1.5'
+                      }`}
+                    >
+                      {formatHourLabel(hour)}
+                    </span>
+                  </div>
+                ))}
+                {isExpanded && (
+                  <span className="absolute right-1.5 bottom-0.5 text-[9.5px] font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums leading-none whitespace-nowrap">
+                    {formatHourLabel(END_HOUR)}
+                  </span>
+                )}
+              </div>
+
+              {/* Day Columns */}
+              {visibleDays.map((day) => {
+                const key = toLocalDateKey(day);
+                const isToday = key === todayKey;
+                const positioned = positionedByDateKey.get(key) ?? [];
+
+                    return (
+                  <div
+                    key={key}
+                    className={`relative min-w-0 border-r last:border-r-0 border-[#EAEAE8] dark:border-[#232734] transition-colors ${
+                      isToday
+                        ? 'bg-[#3F5E78]/[0.025] dark:bg-[#6B8EAE]/[0.04]'
+                        : ''
+                    }`}
+                  >
+                    {HOURS.map((hour) => (
+                      <button
+                        key={hour}
+                        type="button"
+                        onClick={() => handleSlotClick(key, hour)}
+                        aria-label={`Add event on ${key} at ${formatHourLabel(hour)}`}
+                        style={{ height: `${hourHeightPx}px` }}
+                        className="block w-full border-b last:border-b-0 border-[#F2F2EF] dark:border-[#1B1F2A] hover:bg-[#F4F4F3]/70 dark:hover:bg-[#1B1F2A]/50 transition-colors cursor-pointer"
+                      />
+                    ))}
+
+                    {isToday && showNowLine && (
+                      <div
+                        aria-hidden="true"
+                        style={{ top: `${nowTopPct}%` }}
+                        className="absolute left-0 right-0 z-20 pointer-events-none flex items-center"
+                      >
+                        <span className="w-2 h-2 -ml-1 rounded-full bg-[#B42323]" />
+                        <div className="flex-1 h-[1.5px] bg-[#B42323]" />
+                      </div>
+                    )}
+
+                    {positioned.map((pos) => {
+                      const ev = pos.event;
+                      const isStudyTint = ev.workType === 'study';
+                      const palette = isStudyTint
+                        ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
+                          STUDY_LIGHTER_PALETTE.default
+                        : CALM_EVENT_PALETTE[ev.colorId ?? 'default'] ??
+                          CALM_EVENT_PALETTE.default;
+                      const widthPct = 100 / pos.colCount;
+                      const leftPct = pos.colIndex * widthPct;
+                      const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
+                      const timeLabel = formatCompactEventTime(ev);
+                      const fullTimeLabel = formatEventTimeRange(ev);
+                      const approxHeightPx =
+                        (pos.heightPct / 100) * (HOURS.length * hourHeightPx) - 2;
+                      const effectiveHeightPx = Math.max(
+                        approxHeightPx,
+                        isExpanded ? 42 : 24
+                      );
+                      const showSecondLine = isExpanded || effectiveHeightPx >= 34;
+                      const titleClampClass =
+                        isExpanded && effectiveHeightPx >= 96
+                          ? 'line-clamp-5'
+                          : effectiveHeightPx >= 72
+                          ? 'line-clamp-3'
+                          : effectiveHeightPx >= 48
+                          ? 'line-clamp-2'
+                          : 'line-clamp-1';
+                      const alignTop = effectiveHeightPx >= 46;
+
+                      return (
+                        <div
+                          key={ev.id}
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`calendar-event-${ev.id}`}
+                          aria-label={`${evDisplay.displayTitle}, ${fullTimeLabel}`}
+                          onClick={() => {
+                            clearHoverPreview();
+                            setSelectedEvent(ev);
+                          }}
+                          onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                          onMouseLeave={clearHoverPreview}
+                          onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                          onBlur={clearHoverPreview}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              clearHoverPreview();
+                              setSelectedEvent(ev);
+                            }
+                          }}
+                          style={{
+                            top: `calc(${pos.topPct}% + 1px)`,
+                            height: `calc(${pos.heightPct}% - 2px)`,
+                            minHeight: isExpanded ? '42px' : '24px',
+                            left: `calc(${leftPct}% + 2px)`,
+                            width: `calc(${widthPct}% - 4px)`,
+                            borderLeftColor: palette.swatch,
+                          }}
+                          className={`group/ev absolute z-10 text-left px-1.5 rounded-[5px] border border-l-[3px] overflow-hidden flex flex-col transition-[transform,box-shadow,filter] duration-150 ease-out cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985] ${
+                            alignTop ? 'justify-start py-1 gap-0.5' : 'justify-center py-0.5 gap-[1px]'
+                          } ${palette.bg} ${palette.border} ${palette.text}`}
+                        >
+                          <div className="flex items-start gap-1 min-w-0">
+                            {renderEventSymbol(
+                              evDisplay.symbolKind,
+                              palette.swatch,
+                              isExpanded ? 'md' : 'sm'
+                            )}
+                            <span
+                              className={`font-semibold leading-[1.18] break-words min-w-0 ${titleClampClass} ${
+                                isExpanded ? 'text-[11.5px]' : 'text-[10.5px]'
+                              }`}
+                            >
+                              {evDisplay.displayTitle}
+                            </span>
+                          </div>
+                          {showSecondLine && (
+                            <div
+                              className={`font-mono opacity-80 truncate tabular-nums leading-tight ${
+                                isExpanded ? 'text-[10px]' : 'text-[9.5px]'
+                              }`}
+                            >
+                              {timeLabel}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quiet Symbol Key — clean 3x2 grid on mobile, inline row on desktop */}
+      <div
+        aria-label="Color and symbol key"
+        className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1.5 sm:gap-y-1 text-[11.5px] sm:text-xs text-[#52525B] dark:text-[#A1A1AA] pt-0.5 shrink-0"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-[3px] bg-[#2B5B9E]" aria-hidden="true" />
+          <span>Class</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <BookOpen className="w-3 h-3 text-[#5A89C7]" strokeWidth={2.2} aria-hidden="true" />
+          <span>Study</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <PenLine className="w-3 h-3 text-[#2B5B9E]" strokeWidth={2.2} aria-hidden="true" />
+          <span>Work</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <FinishFlagIcon className="w-3 h-3 text-[#2B5B9E] dark:text-[#7FA7DB]" />
+          <span>Submission</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <GraduationCap className="w-3.5 h-3.5 text-[#B42323]" strokeWidth={2.2} aria-hidden="true" />
+          <span>Exam</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8]"
+            aria-hidden="true"
+          />
+          <span>General</span>
+        </span>
+      </div>
+
+      {/* Event Detail Popover */}
+      {selectedEvent && (() => {
+        const selDisplay = resolveEventDisplay(selectedEvent, modules, calendarTasks);
+        const selPalette =
+          selectedEvent.workType === 'study'
+            ? STUDY_LIGHTER_PALETTE[selectedEvent.colorId ?? 'default'] ??
+              STUDY_LIGHTER_PALETTE.default
+            : CALM_EVENT_PALETTE[selectedEvent.colorId ?? 'default'] ??
+              CALM_EVENT_PALETTE.default;
+        return (
+        <div
+          key={selectedEvent.id}
+          role="dialog"
+          aria-label="Event details"
+          className="cadence-popover-in absolute inset-x-4 bottom-4 z-30 bg-white dark:bg-[#191D26] border border-[#E4E4E7] dark:border-[#2C3242] rounded-xl shadow-lg p-4 space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-start gap-2">
+                {renderEventSymbol(selDisplay.symbolKind, selPalette.swatch, 'md')}
+                <h3 className="text-sm font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words">
+                  {selDisplay.displayTitle}
+                </h3>
+              </div>
+              <p className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums mt-0.5 pl-[18px]">
+                {formatEventTimeRange(selectedEvent)}
+              </p>
+              {selDisplay.metaLabel && (
+                <p className="text-xs text-[#71717A] dark:text-[#9CA3AF] mt-1 pl-[18px] leading-snug break-words">
+                  {selDisplay.metaLabel}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedEvent(null)}
+              aria-label="Close event details"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F4F4F5] dark:hover:bg-[#232836] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {(selectedEvent.location || selDisplay.cleanDescription) && (
+            <div className="space-y-1 text-xs text-[#3F3F46] dark:text-[#D4D4D8] pl-[18px]">
+              {selectedEvent.location && (
+                <div className="flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>{selectedEvent.location}</span>
+                </div>
+              )}
+              {selDisplay.cleanDescription && (
+                <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] line-clamp-3 whitespace-pre-line">
+                  {selDisplay.cleanDescription}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]">
+            <div className="flex items-center gap-2">
+              {selectedEvent.hangoutLink && (
+                <a
+                  href={selectedEvent.hangoutLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90"
+                >
+                  <Video className="w-3.5 h-3.5" />
+                  <span>Join Meet</span>
+                </a>
+              )}
+              {selectedEvent.htmlLink && (
+                <a
+                  href={selectedEvent.htmlLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#3F3F46] dark:text-[#E4E4E7] border border-[#E4E4E7] dark:border-[#303647] rounded-md hover:bg-[#F7F7F6] dark:hover:bg-[#232836]"
+                >
+                  <span>Google Calendar</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+
+            {!selectedEvent.id.startsWith('submission-ev-') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const ev = selectedEvent;
+                  setSelectedEvent(null);
+                  onRequestDeleteEvent(ev);
+                }}
+                className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#B91C1C] dark:text-[#F87171] border border-[#FECACA] dark:border-[#7F1D1D] rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            )}
+          </div>
+        </div>
+        );
+      })()}
+    </section>
+  );
+
+  const hoverPreviewNode =
+    hoveredPreview && !selectedEvent && typeof document !== 'undefined'
+      ? (() => {
+          const ev = hoveredPreview.event;
+          const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
+          const posStyle = getHoverCardStyle(hoveredPreview.rect);
+          const palette =
+            ev.workType === 'study'
+              ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
+                STUDY_LIGHTER_PALETTE.default
+              : CALM_EVENT_PALETTE[ev.colorId ?? 'default'] ??
+                CALM_EVENT_PALETTE.default;
+          return createPortal(
+            <div
+              key={ev.id}
+              role="tooltip"
+              data-testid="calendar-hover-preview"
+              style={posStyle}
+              className="cadence-tooltip-in pointer-events-none fixed z-[60] w-[296px] max-w-[calc(100vw-24px)] rounded-xl border border-[#E4E4E7] dark:border-[#2C3242] bg-white/98 dark:bg-[#191D26]/98 shadow-xl p-3 space-y-1.5 backdrop-blur-xs"
+            >
+              <div className="flex items-start gap-2">
+                {renderEventSymbol(evDisplay.symbolKind, palette.swatch, 'md')}
+                <p className="text-[12.5px] font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words">
+                  {evDisplay.displayTitle}
+                </p>
+              </div>
+              <p className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums pl-[18px]">
+                {formatEventTimeRange(ev)}
+              </p>
+              {evDisplay.metaLabel && (
+                <p className="pl-[18px] text-[11.5px] text-[#71717A] dark:text-[#9CA3AF] leading-snug break-words">
+                  {evDisplay.metaLabel}
+                </p>
+              )}
+              {ev.location && (
+                <div className="flex items-center gap-1.5 pl-[18px] text-[11px] text-[#3F3F46] dark:text-[#D4D4D8]">
+                  <MapPin className="w-3 h-3 shrink-0 opacity-70" />
+                  <span className="truncate">{ev.location}</span>
+                </div>
+              )}
+              {evDisplay.cleanDescription && (
+                <p className="pl-[18px] text-[11px] text-[#71717A] dark:text-[#9CA3AF] line-clamp-3 leading-snug whitespace-pre-line">
+                  {evDisplay.cleanDescription}
+                </p>
+              )}
+            </div>,
+            document.body
+          );
+        })()
+      : null;
+
+  if (isExpanded && typeof document !== 'undefined') {
+    return (
+      <>
+        {createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Expanded Google Calendar"
+            data-testid="calendar-expanded-overlay"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                clearHoverPreview();
+                setIsExpanded(false);
+              }
+            }}
+            className="cadence-backdrop-in fixed inset-0 z-40 bg-[#18181B]/35 dark:bg-black/65 backdrop-blur-[1.5px] p-0 sm:p-6 lg:p-8 flex items-center justify-center"
+          >
+            {calendarCard}
+          </div>,
+          document.body
+        )}
+        {hoverPreviewNode}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {calendarCard}
+      {hoverPreviewNode}
+    </>
+  );
+}

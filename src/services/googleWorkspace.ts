@@ -1,0 +1,526 @@
+import type {
+  CalendarEventItem,
+  ChecklistCategory,
+  StudyWorkType,
+  TodoTaskItem,
+} from '../types';
+import {
+  classifyChecklistCategory,
+  formatRRuleHuman,
+  getWeekDates,
+} from '../utils/schedule';
+
+export class GoogleApiAuthError extends Error {
+  constructor(message = 'Google session expired. Please sign in again.') {
+    super(message);
+    this.name = 'GoogleApiAuthError';
+  }
+}
+
+interface GoogleCalendarEventRaw {
+  id: string;
+  status?: string;
+  summary?: string;
+  description?: string;
+  location?: string;
+  colorId?: string;
+  htmlLink?: string;
+  hangoutLink?: string;
+  recurringEventId?: string;
+  recurrence?: string[];
+  start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
+  transparency?: 'opaque' | 'transparent';
+  extendedProperties?: { private?: Record<string, string> };
+}
+
+interface GoogleTaskListRaw {
+  id: string;
+  title: string;
+}
+
+interface GoogleTaskRaw {
+  id: string;
+  title?: string;
+  notes?: string;
+  due?: string;
+  status?: 'needsAction' | 'completed';
+  completed?: string;
+  updated?: string;
+}
+
+const VALID_WORK_TYPES = new Set<StudyWorkType>([
+  'study',
+  'assignment',
+  'submission',
+  'test',
+]);
+
+function parseWorkTypeProp(value?: string): StudyWorkType | undefined {
+  if (!value) return undefined;
+  return VALID_WORK_TYPES.has(value as StudyWorkType)
+    ? (value as StudyWorkType)
+    : undefined;
+}
+
+export async function fetchGoogleCalendarEvents(
+  accessToken: string,
+  range?: { timeMin: string; timeMax: string }
+): Promise<CalendarEventItem[]> {
+  const now = new Date();
+  const weekStart = getWeekDates(now)[0];
+  weekStart.setHours(0, 0, 0, 0);
+
+  const endRange = new Date(weekStart);
+  endRange.setDate(endRange.getDate() + 60);
+
+  const params = new URLSearchParams({
+    timeMin: range?.timeMin ?? weekStart.toISOString(),
+    timeMax: range?.timeMax ?? endRange.toISOString(),
+    singleEvents: 'true',
+    orderBy: 'startTime',
+    maxResults: '2500',
+  });
+
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    throw new Error(`Google Calendar returned ${res.status}.`);
+  }
+
+  const data = (await res.json()) as { items?: GoogleCalendarEventRaw[] };
+  const items = (data.items ?? []).filter((ev) => ev.status !== 'cancelled');
+
+  return items.map((ev) => {
+    const isAllDay = Boolean(ev.start?.date && !ev.start?.dateTime);
+    const start = ev.start?.dateTime ?? ev.start?.date ?? '';
+    const end = ev.end?.dateTime ?? ev.end?.date ?? start;
+    const priv = ev.extendedProperties?.private;
+    const isReminder =
+      priv?.cadenceKind === 'daily_reminder' ||
+      (!isAllDay && Boolean(start) && start === end);
+    const workType = parseWorkTypeProp(priv?.cadenceWorkType);
+    const linkedTaskId = priv?.cadenceLinkedTaskId;
+    const rrule = ev.recurrence?.[0];
+    return {
+      id: ev.id,
+      title: ev.summary || '(Untitled event)',
+      start,
+      end,
+      isAllDay,
+      isReminder,
+      location: ev.location,
+      description: ev.description,
+      colorId: ev.colorId,
+      workType,
+      linkedTaskId,
+      recurrenceRule: rrule,
+      recurrenceSummary: rrule
+        ? formatRRuleHuman(rrule, start.slice(0, 10))
+        : ev.recurringEventId
+        ? 'Recurring event'
+        : undefined,
+      isRecurringInstance: Boolean(ev.recurringEventId),
+      source: 'google',
+      htmlLink: ev.htmlLink,
+      hangoutLink: ev.hangoutLink,
+    };
+  });
+}
+
+export async function createGoogleCalendarEvent(
+  accessToken: string,
+  draft: {
+    title: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    isAllDay: boolean;
+    isReminder?: boolean;
+    location?: string;
+    description?: string;
+    recurrenceRule?: string;
+    colorId?: string;
+    workType?: StudyWorkType;
+    linkedTaskId?: string;
+  }
+): Promise<CalendarEventItem> {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+  let startObj: { date?: string; dateTime?: string; timeZone?: string };
+  let endObj: { date?: string; dateTime?: string; timeZone?: string };
+
+  if (draft.isReminder) {
+    const reminderIso = new Date(`${draft.date}T09:00:00`).toISOString();
+    startObj = { dateTime: reminderIso, timeZone };
+    endObj = { dateTime: reminderIso, timeZone };
+  } else if (draft.isAllDay) {
+    startObj = { date: draft.date };
+    endObj = { date: draft.date };
+  } else {
+    startObj = {
+      dateTime: new Date(`${draft.date}T${draft.startTime}:00`).toISOString(),
+      timeZone,
+    };
+    const endDateObj = new Date(`${draft.date}T${draft.endTime}:00`);
+    const startDateObj = new Date(`${draft.date}T${draft.startTime}:00`);
+    if (endDateObj <= startDateObj) {
+      endDateObj.setHours(endDateObj.getHours() + 1);
+    }
+    endObj = {
+      dateTime: endDateObj.toISOString(),
+      timeZone,
+    };
+  }
+
+  const payload: Record<string, unknown> = {
+    summary: draft.title,
+    start: startObj,
+    end: endObj,
+  };
+
+  const privateProps: Record<string, string> = {};
+  if (draft.isReminder) {
+    payload.transparency = 'transparent';
+    payload.reminders = {
+      useDefault: false,
+      overrides: [{ method: 'popup', minutes: 0 }],
+    };
+    privateProps.cadenceKind = 'daily_reminder';
+  }
+  if (draft.workType) {
+    privateProps.cadenceWorkType = draft.workType;
+  }
+  if (draft.linkedTaskId) {
+    privateProps.cadenceLinkedTaskId = draft.linkedTaskId;
+  }
+  if (Object.keys(privateProps).length > 0) {
+    payload.extendedProperties = { private: privateProps };
+  }
+
+  if (draft.location?.trim()) payload.location = draft.location.trim();
+  if (draft.description?.trim()) payload.description = draft.description.trim();
+  if (draft.recurrenceRule) payload.recurrence = [draft.recurrenceRule];
+  if (draft.colorId) payload.colorId = draft.colorId;
+
+  const res = await fetch(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Could not create calendar event (${res.status}): ${errText}`);
+  }
+
+  const created = (await res.json()) as GoogleCalendarEventRaw;
+  const start = created.start?.dateTime ?? created.start?.date ?? '';
+  const end = created.end?.dateTime ?? created.end?.date ?? start;
+  const createdPriv = created.extendedProperties?.private;
+  const isReminder =
+    Boolean(draft.isReminder) ||
+    createdPriv?.cadenceKind === 'daily_reminder' ||
+    (!Boolean(created.start?.date) && Boolean(start) && start === end);
+
+  return {
+    id: created.id,
+    title: created.summary || draft.title,
+    start,
+    end,
+    isAllDay: Boolean(created.start?.date && !created.start?.dateTime),
+    isReminder,
+    location: created.location,
+    description: created.description,
+    colorId: created.colorId ?? draft.colorId,
+    workType: parseWorkTypeProp(createdPriv?.cadenceWorkType) ?? draft.workType,
+    linkedTaskId: createdPriv?.cadenceLinkedTaskId ?? draft.linkedTaskId,
+    recurrenceRule: created.recurrence?.[0] ?? draft.recurrenceRule,
+    recurrenceSummary: draft.recurrenceRule
+      ? formatRRuleHuman(draft.recurrenceRule, draft.date)
+      : undefined,
+    source: 'google',
+    htmlLink: created.htmlLink,
+    hangoutLink: created.hangoutLink,
+  };
+}
+
+export async function deleteGoogleCalendarEvent(
+  accessToken: string,
+  eventId: string
+): Promise<void> {
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(
+      eventId
+    )}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok && res.status !== 404 && res.status !== 410) {
+    throw new Error(`Could not delete calendar event (${res.status}).`);
+  }
+}
+
+export async function ensureDualGoogleTaskLists(
+  accessToken: string
+): Promise<Record<ChecklistCategory, string>> {
+  const res = await fetch(
+    'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=50',
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    throw new Error(`Google Tasks returned ${res.status}.`);
+  }
+
+  const data = (await res.json()) as { items?: GoogleTaskListRaw[] };
+  const lists = data.items ?? [];
+
+  let dailyList = lists.find(
+    (l) => l.title.toLowerCase() === 'daily uni life'
+  );
+  let studyList = lists.find((l) => {
+    const lower = l.title.toLowerCase();
+    return lower === 'study & work' || lower === 'studying & uni';
+  });
+
+  if (!dailyList) {
+    dailyList =
+      lists.find((l) => classifyChecklistCategory(l.title) === 'daily_life') ??
+      undefined;
+  }
+  if (!studyList) {
+    studyList =
+      lists.find((l) => classifyChecklistCategory(l.title) === 'study_uni') ??
+      undefined;
+  }
+
+  if (!dailyList) {
+    const createRes = await fetch(
+      'https://tasks.googleapis.com/tasks/v1/users/@me/lists',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Daily Uni Life' }),
+      }
+    );
+    if (createRes.status === 401) throw new GoogleApiAuthError();
+    if (createRes.ok) {
+      dailyList = (await createRes.json()) as GoogleTaskListRaw;
+    }
+  }
+
+  if (!studyList) {
+    const createRes = await fetch(
+      'https://tasks.googleapis.com/tasks/v1/users/@me/lists',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Study & Work' }),
+      }
+    );
+    if (createRes.status === 401) throw new GoogleApiAuthError();
+    if (createRes.ok) {
+      studyList = (await createRes.json()) as GoogleTaskListRaw;
+    }
+  }
+
+  return {
+    daily_life: dailyList?.id ?? '@default',
+    study_uni: studyList?.id ?? '@default',
+  };
+}
+
+export async function fetchGoogleTasks(
+  accessToken: string,
+  listIds: Record<ChecklistCategory, string>
+): Promise<TodoTaskItem[]> {
+  const categories: ChecklistCategory[] = ['daily_life', 'study_uni'];
+  const uniqueEntries: Array<{ category: ChecklistCategory; listId: string }> = [];
+  const seen = new Set<string>();
+
+  for (const category of categories) {
+    const listId = listIds[category];
+    if (!seen.has(`${category}:${listId}`)) {
+      seen.add(`${category}:${listId}`);
+      uniqueEntries.push({ category, listId });
+    }
+  }
+
+  const results = await Promise.all(
+    uniqueEntries.map(async ({ category, listId }) => {
+      const res = await fetch(
+        `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+          listId
+        )}/tasks?showCompleted=true&showHidden=true&maxResults=100`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (res.status === 401) {
+        throw new GoogleApiAuthError();
+      }
+      if (!res.ok) {
+        throw new Error(`Google Tasks returned ${res.status}.`);
+      }
+      const data = (await res.json()) as { items?: GoogleTaskRaw[] };
+      return (data.items ?? [])
+        .filter((t) => Boolean(t.title?.trim()))
+        .map((t) => {
+          const isCompleted = t.status === 'completed';
+          return {
+            id: t.id,
+            title: t.title || 'Untitled task',
+            notes: t.notes,
+            due: t.due,
+            completed: isCompleted,
+            completedAt: isCompleted
+              ? t.completed ?? t.updated ?? new Date().toISOString()
+              : undefined,
+            category,
+            taskListId: listId,
+            source: 'google' as const,
+            updatedAt: t.updated ?? new Date().toISOString(),
+          };
+        });
+    })
+  );
+
+  return results.flat();
+}
+
+export async function createGoogleTask(
+  accessToken: string,
+  listId: string,
+  category: ChecklistCategory,
+  draft: { title: string; notes?: string; dueDate?: string }
+): Promise<TodoTaskItem> {
+  const payload: Record<string, string> = {
+    title: draft.title,
+  };
+  if (draft.notes?.trim()) payload.notes = draft.notes.trim();
+  if (draft.dueDate?.trim()) {
+    payload.due = `${draft.dueDate.trim()}T00:00:00.000Z`;
+  }
+
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      listId
+    )}/tasks`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    throw new Error(`Could not create Google Task (${res.status}).`);
+  }
+
+  const created = (await res.json()) as GoogleTaskRaw;
+  return {
+    id: created.id,
+    title: created.title || draft.title,
+    notes: created.notes,
+    due: created.due,
+    completed: created.status === 'completed',
+    category,
+    taskListId: listId,
+    source: 'google',
+    updatedAt: created.updated ?? new Date().toISOString(),
+  };
+}
+
+export async function toggleGoogleTask(
+  accessToken: string,
+  listId: string,
+  taskId: string,
+  completed: boolean
+): Promise<void> {
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      listId
+    )}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        status: completed ? 'completed' : 'needsAction',
+      }),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    throw new Error(`Could not update task (${res.status}).`);
+  }
+}
+
+export async function deleteGoogleTask(
+  accessToken: string,
+  listId: string,
+  taskId: string
+): Promise<void> {
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      listId
+    )}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok && res.status !== 404 && res.status !== 410) {
+    throw new Error(`Could not delete task (${res.status}).`);
+  }
+}

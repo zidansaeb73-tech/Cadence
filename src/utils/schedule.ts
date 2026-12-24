@@ -1,0 +1,2548 @@
+import type {
+  AcademicModule,
+  AcademicSubject,
+  CalendarEventItem,
+  CanvasAssignmentItem,
+  ChecklistCategory,
+  ExamItem,
+  HabitItem,
+  HabitLogsMap,
+  RecurrenceFrequency,
+  StudyWorkType,
+  TaskHistoryEntry,
+  TodoTaskItem,
+} from '../types';
+
+const HTML_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&nbsp;': ' ',
+};
+
+/**
+ * Safely converts Canvas HTML descriptions into clean readable plain text
+ * without touching DOM/innerHTML.
+ */
+export function stripHtmlToText(html: string | null | undefined): string {
+  if (!html || typeof html !== 'string') return '';
+
+  const withBreaks = html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ');
+
+  const withoutTags = withBreaks.replace(/<[^>]+>/g, ' ');
+  const decoded = withoutTags.replace(
+    /&(amp|lt|gt|quot|#39|nbsp);/g,
+    (match) => HTML_ENTITY_MAP[match] ?? ' '
+  );
+
+  return decoded
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Returns true only when an assignment actually contains a readable text description.
+ */
+export function hasMeaningfulDescription(html: string | null | undefined): boolean {
+  const plain = stripHtmlToText(html);
+  return plain.length >= 4;
+}
+
+/**
+ * Builds an RFC 5545 RRULE string compatible with Google Calendar's events.insert `recurrence` array.
+ */
+export function buildRRule(
+  frequency: RecurrenceFrequency,
+  dateStr?: string
+): string | undefined {
+  if (frequency === 'none') return undefined;
+  if (frequency === 'daily') return 'RRULE:FREQ=DAILY';
+  if (frequency === 'biweekly') {
+    const dayCode = getWeekdayRRuleCode(dateStr);
+    return dayCode
+      ? `RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=${dayCode}`
+      : 'RRULE:FREQ=WEEKLY;INTERVAL=2';
+  }
+  if (frequency === 'weekly') {
+    const dayCode = getWeekdayRRuleCode(dateStr);
+    return dayCode ? `RRULE:FREQ=WEEKLY;BYDAY=${dayCode}` : 'RRULE:FREQ=WEEKLY';
+  }
+  if (frequency === 'monthly') return 'RRULE:FREQ=MONTHLY';
+  return undefined;
+}
+
+const RRULE_DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const;
+const HUMAN_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+function getWeekdayIndex(dateStr?: string): number | null {
+  if (!dateStr) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const dt = new Date(year, month, day);
+  return Number.isNaN(dt.getTime()) ? null : dt.getDay();
+}
+
+function getWeekdayRRuleCode(dateStr?: string): string | null {
+  const idx = getWeekdayIndex(dateStr);
+  return idx === null ? null : RRULE_DAYS[idx];
+}
+
+export function formatRRuleHuman(rrule?: string, fallbackDate?: string): string {
+  if (!rrule) return '';
+  const upper = rrule.toUpperCase();
+  if (upper.includes('FREQ=DAILY')) return 'Repeats daily';
+  if (upper.includes('FREQ=MONTHLY')) return 'Repeats monthly';
+  if (upper.includes('FREQ=WEEKLY')) {
+    const interval2 = upper.includes('INTERVAL=2');
+    const byDayMatch = /BYDAY=([A-Z]{2})/.exec(upper);
+    let dayLabel = '';
+    if (byDayMatch) {
+      const idx = RRULE_DAYS.indexOf(byDayMatch[1] as (typeof RRULE_DAYS)[number]);
+      if (idx >= 0) dayLabel = ` · ${HUMAN_DAYS[idx]}`;
+    } else if (fallbackDate) {
+      const idx = getWeekdayIndex(fallbackDate);
+      if (idx !== null) dayLabel = ` · ${HUMAN_DAYS[idx]}`;
+    }
+    return interval2 ? `Repeats every 2 weeks${dayLabel}` : `Repeats weekly${dayLabel}`;
+  }
+  return 'Repeats';
+}
+
+export function inferFrequencyFromRRule(rrule?: string): RecurrenceFrequency {
+  if (!rrule) return 'none';
+  const upper = rrule.toUpperCase();
+  if (upper.includes('FREQ=DAILY')) return 'daily';
+  if (upper.includes('FREQ=MONTHLY')) return 'monthly';
+  if (upper.includes('FREQ=WEEKLY') && upper.includes('INTERVAL=2')) return 'biweekly';
+  if (upper.includes('FREQ=WEEKLY')) return 'weekly';
+  return 'none';
+}
+
+/**
+ * Formats an event time span concisely (e.g. "3:30 PM – 4:30 PM" or "All day").
+ */
+export function formatEventTimeRange(
+  event: Pick<CalendarEventItem, 'start' | 'end' | 'isAllDay' | 'isReminder' | 'workType'>
+): string {
+  if (event.isReminder) return 'Day reminder';
+  if (event.isAllDay) return 'All day';
+  const startDt = new Date(event.start);
+  const endDt = new Date(event.end);
+  const fmt = (d: Date) =>
+    d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+  if (event.workType === 'submission' && !Number.isNaN(endDt.getTime())) {
+    return `Due ${fmt(endDt)}`;
+  }
+
+  if (Number.isNaN(startDt.getTime())) return event.start;
+  if (Number.isNaN(endDt.getTime())) return fmt(startDt);
+  return `${fmt(startDt)} – ${fmt(endDt)}`;
+}
+
+/**
+ * Formats a due date into concise human text plus urgency level.
+ */
+export function formatDueStatus(
+  dueIso: string | null,
+  now: Date = new Date()
+): { label: string; urgency: 'overdue' | 'soon' | 'normal' | 'none' } {
+  if (!dueIso) return { label: 'No due date', urgency: 'none' };
+  const due = new Date(dueIso);
+  if (Number.isNaN(due.getTime())) return { label: dueIso, urgency: 'none' };
+
+  const diffMs = due.getTime() - now.getTime();
+  const diffHours = diffMs / (1000 * 60 * 60);
+  const timeText = due.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+
+  if (diffMs < 0) {
+    return { label: `Overdue · ${shortDateOnly(due)}`, urgency: 'overdue' };
+  }
+  const shortDate = shortDateOnly(due);
+  if (diffHours <= 48) {
+    return { label: `${shortDate}, ${timeText}`, urgency: 'soon' };
+  }
+  return { label: `${shortDate}, ${timeText}`, urgency: 'normal' };
+}
+
+function shortDateOnly(dt: Date): string {
+  return dt.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+/**
+ * Formats an optional YYYY-MM-DD or ISO due string into consistent "Dec 11" style text.
+ */
+export function formatShortDueDate(dueIsoOrDate?: string): string {
+  if (!dueIsoOrDate) return '';
+  const dt =
+    dueIsoOrDate.length === 10
+      ? new Date(`${dueIsoOrDate}T12:00:00`)
+      : new Date(dueIsoOrDate);
+  if (Number.isNaN(dt.getTime())) return dueIsoOrDate;
+  return shortDateOnly(dt);
+}
+
+/**
+ * Classifies a Google TaskList title into one of the two user checklists.
+ */
+export function classifyChecklistCategory(listTitle: string): ChecklistCategory {
+  const normalized = listTitle.toLowerCase();
+  if (
+    normalized.includes('study') ||
+    (normalized.includes('uni') && !normalized.includes('daily')) ||
+    normalized.includes('school') ||
+    normalized.includes('class') ||
+    normalized.includes('course') ||
+    normalized.includes('homework') ||
+    normalized.includes('project') ||
+    /\bwork\b/.test(normalized)
+  ) {
+    return 'study_uni';
+  }
+  return 'daily_life';
+}
+
+export function sortAssignmentsByDue(assignments: CanvasAssignmentItem[]): CanvasAssignmentItem[] {
+  return [...assignments].sort((a, b) => {
+    if (!a.dueAt && !b.dueAt) return 0;
+    if (!a.dueAt) return 1;
+    if (!b.dueAt) return -1;
+    return new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
+  });
+}
+
+export function addMinutesToTimeString(dateStr: string, timeStr: string, minutesToAdd: number): { date: string; time: string } {
+  const dt = new Date(`${dateStr}T${timeStr}:00`);
+  if (Number.isNaN(dt.getTime())) {
+    return { date: dateStr, time: timeStr };
+  }
+  dt.setMinutes(dt.getMinutes() + minutesToAdd);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return { date: `${y}-${m}-${d}`, time: `${hh}:${mm}` };
+}
+
+export function normalizeParsedCanvasAssignment(
+  raw: {
+    courseCode?: string;
+    courseName?: string;
+    title?: string;
+    dueAt?: string | null;
+    pointsPossible?: number | null;
+    description?: string | null;
+    submitted?: boolean;
+    submittedAt?: string | null;
+    personalNote?: string | null;
+  },
+  index: number
+): CanvasAssignmentItem {
+  const rawDescription = raw.description ?? '';
+  const plainDescription = stripHtmlToText(rawDescription);
+  const hasDescription = hasMeaningfulDescription(rawDescription);
+
+  const normalizedDueAt =
+    typeof raw.dueAt === 'string' && raw.dueAt.trim() && raw.dueAt.trim().toLowerCase() !== 'null'
+      ? raw.dueAt.trim()
+      : null;
+
+  const normalizedSubmittedAt =
+    typeof raw.submittedAt === 'string' && raw.submittedAt.trim()
+      ? raw.submittedAt.trim()
+      : undefined;
+
+  const normalizedNote =
+    typeof raw.personalNote === 'string' && raw.personalNote.trim()
+      ? raw.personalNote.trim()
+      : undefined;
+
+  return {
+    id: `pasted-canvas-${Date.now()}-${index}`,
+    courseId: raw.courseCode || `course-${index}`,
+    courseCode: (raw.courseCode || 'COURSE').trim(),
+    courseName: (raw.courseName || raw.courseCode || 'Course').trim(),
+    title: (raw.title || 'Untitled Assignment').trim(),
+    dueAt: normalizedDueAt,
+    pointsPossible:
+      typeof raw.pointsPossible === 'number' && !Number.isNaN(raw.pointsPossible) && raw.pointsPossible >= 0
+        ? raw.pointsPossible
+        : null,
+    rawDescription,
+    plainDescription,
+    hasDescription,
+    ...(raw.submitted ? { submitted: true } : {}),
+    ...(normalizedSubmittedAt ? { submittedAt: normalizedSubmittedAt } : {}),
+    ...(normalizedNote ? { personalNote: normalizedNote } : {}),
+    source: 'canvas',
+  };
+}
+
+export function toLocalDateKey(dateOrIso: Date | string): string {
+  if (typeof dateOrIso === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateOrIso)) return dateOrIso;
+    const dt = new Date(dateOrIso);
+    if (Number.isNaN(dt.getTime())) return dateOrIso.slice(0, 10);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+      dt.getDate()
+    ).padStart(2, '0')}`;
+  }
+  return `${dateOrIso.getFullYear()}-${String(dateOrIso.getMonth() + 1).padStart(2, '0')}-${String(
+    dateOrIso.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function getWeekDates(anchorDate: Date): Date[] {
+  const start = new Date(anchorDate);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - start.getDay());
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    return d;
+  });
+}
+
+export function getRangeForCalendarView(
+  anchorDate: Date,
+  mode: 'day' | 'week' | 'schedule'
+): { timeMin: string; timeMax: string } {
+  const start = new Date(anchorDate);
+  start.setHours(0, 0, 0, 0);
+
+  if (mode === 'day') {
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    return { timeMin: start.toISOString(), timeMax: end.toISOString() };
+  }
+
+  if (mode === 'week') {
+    const week = getWeekDates(start);
+    const weekStart = week[0];
+    const weekEnd = new Date(week[6]);
+    weekEnd.setDate(weekEnd.getDate() + 1);
+    return { timeMin: weekStart.toISOString(), timeMax: weekEnd.toISOString() };
+  }
+
+  const end = new Date(start);
+  end.setDate(end.getDate() + 21);
+  return { timeMin: start.toISOString(), timeMax: end.toISOString() };
+}
+
+export interface PositionedCalendarEvent {
+  event: CalendarEventItem;
+  topPct: number;
+  heightPct: number;
+  colIndex: number;
+  colCount: number;
+}
+
+export function computeDayEventLayout(
+  dayEvents: CalendarEventItem[],
+  startHour = 6,
+  endHour = 24
+): PositionedCalendarEvent[] {
+  const minWindow = startHour * 60;
+  const maxWindow = endHour * 60;
+  const totalMinutes = maxWindow - minWindow;
+  if (totalMinutes <= 0) return [];
+
+  const timed = dayEvents
+    .filter((ev) => !ev.isAllDay && !ev.isReminder)
+    .map((ev) => {
+      const s = new Date(ev.start);
+      const e = new Date(ev.end);
+      const rawStartMin = Number.isNaN(s.getTime())
+        ? minWindow
+        : s.getHours() * 60 + s.getMinutes();
+      const rawEndMin = Number.isNaN(e.getTime())
+        ? rawStartMin + 60
+        : e.getHours() * 60 + e.getMinutes();
+
+      const clampedStart = Math.max(minWindow, Math.min(maxWindow - 30, rawStartMin));
+      const clampedEnd = Math.max(clampedStart + 30, Math.min(maxWindow, rawEndMin));
+
+      return {
+        event: ev,
+        startMin: clampedStart,
+        endMin: clampedEnd,
+      };
+    })
+    .sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
+
+  const positioned: PositionedCalendarEvent[] = [];
+  let cluster: Array<{ event: CalendarEventItem; startMin: number; endMin: number; col: number }> = [];
+  let clusterMaxEnd = -1;
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return;
+    const colCount = Math.max(...cluster.map((c) => c.col)) + 1;
+    for (const item of cluster) {
+      positioned.push({
+        event: item.event,
+        topPct: ((item.startMin - minWindow) / totalMinutes) * 100,
+        heightPct: ((item.endMin - item.startMin) / totalMinutes) * 100,
+        colIndex: item.col,
+        colCount,
+      });
+    }
+    cluster = [];
+    clusterMaxEnd = -1;
+  };
+
+  for (const item of timed) {
+    if (cluster.length > 0 && item.startMin >= clusterMaxEnd) {
+      flushCluster();
+    }
+
+    const usedCols = new Set<number>();
+    for (const active of cluster) {
+      if (active.endMin > item.startMin) {
+        usedCols.add(active.col);
+      }
+    }
+
+    let col = 0;
+    while (usedCols.has(col)) col += 1;
+
+    cluster.push({ ...item, col });
+    if (item.endMin > clusterMaxEnd) {
+      clusterMaxEnd = item.endMin;
+    }
+  }
+
+  flushCluster();
+  return positioned;
+}
+
+export interface GoogleColorOption {
+  id: string;
+  name: string;
+  hex: string;
+}
+
+export const GOOGLE_CALENDAR_COLORS: GoogleColorOption[] = [
+  { id: '9', name: 'Blue', hex: '#2563EB' },
+  { id: '6', name: 'Orange', hex: '#EA580C' },
+  { id: '2', name: 'Green', hex: '#16A34A' },
+  { id: '3', name: 'Purple', hex: '#7C3AED' },
+  { id: '5', name: 'Gold', hex: '#CA8A04' },
+  { id: '7', name: 'Cyan', hex: '#0891B2' },
+  { id: '4', name: 'Rose', hex: '#DB2777' },
+  { id: '10', name: 'Lime', hex: '#65A30D' },
+  { id: '1', name: 'Indigo', hex: '#4F46E5' },
+  { id: '8', name: 'Slate', hex: '#64748B' },
+  { id: '11', name: 'Crimson', hex: '#B42323' },
+];
+
+export function getGoogleColorHex(colorId?: string): string {
+  return (
+    GOOGLE_CALENDAR_COLORS.find((c) => c.id === colorId)?.hex ?? '#2B5B9E'
+  );
+}
+
+export function getModuleConnectedEcs(mod: AcademicModule): number {
+  return mod.subjects.reduce(
+    (sum, s) => sum + (Number.isFinite(s.ecs) && s.ecs > 0 ? s.ecs : 0),
+    0
+  );
+}
+
+export function inferWorkTypeFromText(text: string): StudyWorkType {
+  const lower = text.toLowerCase();
+  if (
+    /\b(test|exam|midterm|oral exam|resit|retake|re-sit|tentamen|herkansing|quiz)\b|\bfinal\b(?!\s+(?:upload|submission|draft|due))/.test(
+      lower
+    )
+  ) {
+    return 'test';
+  }
+  if (
+    /\b(submit|submission|submissions|turn in|hand in|upload|deadline|due date|final upload|final draft)\b/.test(
+      lower
+    )
+  ) {
+    return 'submission';
+  }
+  if (
+    /\b(work on|assignment|problem set|pset|homework|hw|lab|report|essay|project|paper|draft|deliverable|benchmark|benchmarks|linkedin|resume|cv|portfolio|internship|job app|job application)\b/.test(
+      lower
+    )
+  ) {
+    return 'assignment';
+  }
+  if (
+    /\b(study|studying|review|prep|prepare|reading|slides|notes|flashcards|practice|revise|revision)\b/.test(
+      lower
+    )
+  ) {
+    return 'study';
+  }
+  if (/\b(lecture|class|seminar|tutorial|workshop|practicum|colloquium)\b/.test(lower)) {
+    return 'assignment';
+  }
+  return 'study';
+}
+
+export function matchSubjectInModules(
+  text: string,
+  modules: AcademicModule[],
+  explicitSubjectId?: string
+): { module: AcademicModule; subject: AcademicSubject } | null {
+  if (explicitSubjectId) {
+    for (const mod of modules) {
+      const found = mod.subjects.find((s) => s.id === explicitSubjectId);
+      if (found) return { module: mod, subject: found };
+    }
+  }
+
+  const normalizedText = text.toLowerCase();
+  const compactText = normalizedText.replace(/[^a-z0-9]/g, '');
+
+  for (const mod of modules) {
+    for (const sub of mod.subjects) {
+      const codeCompact = sub.code.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (codeCompact.length >= 3 && compactText.includes(codeCompact)) {
+        return { module: mod, subject: sub };
+      }
+    }
+  }
+
+  for (const mod of modules) {
+    for (const sub of mod.subjects) {
+      const nameLower = sub.name.trim().toLowerCase();
+      if (nameLower.length >= 4 && normalizedText.includes(nameLower)) {
+        return { module: mod, subject: sub };
+      }
+      const alphaPrefixMatch = /^([a-z]{3,})/i.exec(sub.code.trim().toLowerCase());
+      if (alphaPrefixMatch) {
+        const prefix = alphaPrefixMatch[1];
+        const prefixRe = new RegExp(`\\b${prefix}\\b`, 'i');
+        if (prefixRe.test(normalizedText)) {
+          return { module: mod, subject: sub };
+        }
+      }
+      const tokens = nameLower.split(/\s+/).filter((t) => t.length >= 4);
+      if (tokens.some((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(normalizedText))) {
+        return { module: mod, subject: sub };
+      }
+    }
+  }
+
+  return null;
+}
+
+export const GENERAL_EVENT_COLOR_ID = '8';
+
+const STUDY_LIGHTER_COLOR_MAP: Record<string, string> = {
+  '9': '7',  // Cobalt Blue -> Sky Blue
+  '7': '7',  // Peacock Sky -> Sky Blue (paired with lighter tint in UI)
+  '10': '2', // Emerald -> Light Sage Green
+  '2': '2',  // Sage -> Sage (paired with lighter tint in UI)
+  '3': '3',  // Grape -> Purple (paired with lighter tint in UI)
+  '1': '1',  // Lavender -> Lavender
+  '6': '5',  // Tangerine -> Light Gold
+  '5': '5',  // Banana -> Gold
+  '11': '4', // Crimson -> Light Coral
+  '4': '4',  // Flamingo -> Coral
+  '8': '7',  // Graphite -> Sky Blue
+};
+
+const LIGHT_SHADE_HEX_BY_COLOR_ID: Record<string, string> = {
+  '9': '#78A6F5',  // Lighter Blue
+  '6': '#F3A073',  // Lighter Orange
+  '2': '#72CF94',  // Lighter Green
+  '3': '#B594F5',  // Lighter Purple
+  '5': '#E2C058',  // Lighter Gold
+  '7': '#6AC4DC',  // Lighter Cyan
+  '4': '#EC88B7',  // Lighter Rose
+  '10': '#A7CF64', // Lighter Lime
+  '1': '#9490F0',  // Lighter Indigo
+  '8': '#94A3B8',  // Lighter Slate
+  '11': '#DF8888', // Lighter Crimson
+};
+
+export function resolveStudyBlockColorId(
+  workType: StudyWorkType,
+  subject?: AcademicSubject | null,
+  module?: AcademicModule | null
+): string {
+  if (workType === 'test') {
+    return '11';
+  }
+  const baseColor = subject?.colorId ?? module?.colorId;
+  if (workType === 'study') {
+    if (baseColor) {
+      return STUDY_LIGHTER_COLOR_MAP[baseColor] ?? '7';
+    }
+    return '7';
+  }
+  if (baseColor) {
+    return baseColor;
+  }
+  return '6';
+}
+
+export function getSubjectWorkHex(
+  workType: StudyWorkType,
+  subject?: AcademicSubject | null,
+  module?: AcademicModule | null
+): string {
+  if (workType === 'test') {
+    return '#B42323';
+  }
+  const baseColor = subject?.colorId ?? module?.colorId ?? '9';
+  if (workType === 'study') {
+    return LIGHT_SHADE_HEX_BY_COLOR_ID[baseColor] ?? '#7FA7DB';
+  }
+  return getGoogleColorHex(baseColor);
+}
+
+export interface InferredEventContext {
+  category: ChecklistCategory;
+  workType?: StudyWorkType;
+  matchedSubject?: AcademicSubject;
+  matchedModule?: AcademicModule;
+  colorId: string;
+  shadeHex: string;
+  autoLabel: string;
+}
+
+const ACADEMIC_CONTEXT_RE =
+  /\b(study|studying|exam|test|quiz|midterm|final|resit|retake|re-sit|tentamen|herkansing|lab|assignment|homework|pset|problem set|lecture|tutorial|seminar|paper|essay|project|linkedin|resume|cv|portfolio|internship|job app|job application|reading|prep|review|course|module|submit|submission|upload|turn in|hand in|deadline)\b|(?<!\b(?:yoga|spin|gym|boxing|dance|pilates|cooking|art|fitness|swim|zumba|crossfit|driving|music|pottery|ceramics)\s)\bclass\b/i;
+
+/**
+ * Automatically infers checklist category, work type, matched module/subject,
+ * and correlated subject shade (lighter shade for studying, full shade for work/submissions, crimson for tests).
+ */
+export function inferEventContext(
+  text: string,
+  modules: AcademicModule[],
+  explicitSubjectId?: string,
+  forcedCategory?: ChecklistCategory
+): InferredEventContext {
+  const matched = matchSubjectInModules(text, modules, explicitSubjectId);
+  const isAcademic =
+    forcedCategory === 'study_uni' ||
+    (forcedCategory !== 'daily_life' && (Boolean(matched) || ACADEMIC_CONTEXT_RE.test(text)));
+  const category: ChecklistCategory = isAcademic ? 'study_uni' : 'daily_life';
+  const workType: StudyWorkType | undefined = isAcademic
+    ? inferWorkTypeFromText(text)
+    : undefined;
+
+  const colorId = workType
+    ? resolveStudyBlockColorId(workType, matched?.subject, matched?.module)
+    : GENERAL_EVENT_COLOR_ID;
+
+  const shadeHex = workType
+    ? getSubjectWorkHex(workType, matched?.subject, matched?.module)
+    : getGoogleColorHex(GENERAL_EVENT_COLOR_ID);
+
+  const typeLabel = workType ? formatWorkTypeLabel(workType) : 'Daily Life';
+  const autoLabel = matched
+    ? `${matched.subject.code} · ${typeLabel}`
+    : typeLabel;
+
+  return {
+    category,
+    workType,
+    matchedSubject: matched?.subject,
+    matchedModule: matched?.module,
+    colorId,
+    shadeHex,
+    autoLabel,
+  };
+}
+
+export function formatWorkTypeLabel(workType: StudyWorkType): string {
+  if (workType === 'test') return 'Exam';
+  if (workType === 'submission') return 'Submit';
+  if (workType === 'assignment') return 'Work';
+  return 'Study';
+}
+
+export function isExamPassed(dateTimeIso: string, now: Date = new Date()): boolean {
+  if (!dateTimeIso) return false;
+  const dt = new Date(dateTimeIso);
+  if (Number.isNaN(dt.getTime())) return false;
+  return dt.getTime() < now.getTime();
+}
+
+export function formatExamDaysLeft(
+  dateTimeIso: string,
+  now: Date = new Date()
+): string | null {
+  if (!dateTimeIso || isExamPassed(dateTimeIso, now)) return null;
+  const dt = new Date(dateTimeIso);
+  if (Number.isNaN(dt.getTime())) return null;
+
+  const startOfExamDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round(
+    (startOfExamDay.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24)
+  );
+
+  if (diffDays <= 0) return 'Today';
+  if (diffDays === 1) return '1 day left';
+  return `${diffDays} days left`;
+}
+
+export function sortExamsByDate(exams: ExamItem[]): ExamItem[] {
+  return [...exams].sort((a, b) => {
+    const ta = new Date(a.dateTime).getTime();
+    const tb = new Date(b.dateTime).getTime();
+    if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
+    if (Number.isNaN(ta)) return 1;
+    if (Number.isNaN(tb)) return -1;
+    return ta - tb;
+  });
+}
+
+export function formatExamDateTime(dateTimeIso: string): string {
+  if (!dateTimeIso) return 'Date TBD';
+  const dt = new Date(dateTimeIso);
+  if (Number.isNaN(dt.getTime())) return dateTimeIso;
+  const dateText = shortDateOnly(dt);
+  const timeText = dt.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return `${dateText}, ${timeText}`;
+}
+
+export function normalizeParsedCanvasExam(
+  raw: {
+    courseCode?: string;
+    courseName?: string;
+    title?: string;
+    dateTime?: string | null;
+    location?: string | null;
+    isRetake?: boolean;
+  },
+  index: number
+): ExamItem {
+  const title = (raw.title || 'Untitled Exam').trim();
+  const inferredRetake =
+    Boolean(raw.isRetake) ||
+    /\b(retake|resit|re-sit|second chance|makeup|make-up)\b/i.test(title);
+  const dateRaw =
+    typeof raw.dateTime === 'string' && raw.dateTime.trim() && raw.dateTime.trim().toLowerCase() !== 'null'
+      ? raw.dateTime.trim()
+      : '';
+
+  return {
+    id: `pasted-exam-${Date.now()}-${index}`,
+    courseCode: (raw.courseCode || 'COURSE').trim(),
+    courseName: (raw.courseName || raw.courseCode || 'Course').trim(),
+    title,
+    dateTime: dateRaw,
+    location: typeof raw.location === 'string' && raw.location.trim() ? raw.location.trim() : undefined,
+    isRetake: inferredRetake,
+    source: 'canvas',
+  };
+}
+
+const DEFAULT_MODULE_COLOR_CYCLE = ['9', '6', '2', '3', '5', '7', '4', '10', '1', '8'] as const;
+
+/**
+ * Formats a subject label cleanly without repeating the name when no distinct short code exists.
+ */
+export function formatSubjectDisplayLabel(
+  subject: Pick<AcademicSubject, 'code' | 'name'>
+): { primary: string; secondary?: string; isSame: boolean } {
+  const code = subject.code.trim();
+  const name = subject.name.trim();
+  if (!name || code.toLowerCase() === name.toLowerCase()) {
+    return { primary: name || code, isSame: true };
+  }
+  return { primary: code, secondary: name, isSame: false };
+}
+
+/**
+ * Ensures every subject within a module uses a distinct non-exam colorId
+ * so subjects never look alike or clash with crimson exam markers.
+ */
+export function ensureDistinctSubjectColors(
+  modules: AcademicModule[]
+): AcademicModule[] {
+  const validSubjectColorIds = new Set<string>(DEFAULT_MODULE_COLOR_CYCLE);
+  const similarPairs: Record<string, string[]> = {
+    '2': ['10'],
+    '10': ['2'],
+    '9': ['1'],
+    '1': ['9'],
+  };
+
+  return modules.map((mod) => {
+    const used = new Set<string>();
+    let changed = false;
+
+    const hasConflict = (id: string): boolean => {
+      if (used.has(id)) return true;
+      const peers = similarPairs[id];
+      return Boolean(peers && peers.some((p) => used.has(p)));
+    };
+
+    const nextSubjects = mod.subjects.map((sub, idx) => {
+      const candidate = sub.colorId;
+      const isUsable =
+        typeof candidate === 'string' &&
+        validSubjectColorIds.has(candidate) &&
+        !hasConflict(candidate);
+
+      if (isUsable) {
+        used.add(candidate);
+        return sub;
+      }
+
+      const nextDistinct =
+        DEFAULT_MODULE_COLOR_CYCLE.find((c) => !hasConflict(c)) ??
+        DEFAULT_MODULE_COLOR_CYCLE.find((c) => !used.has(c)) ??
+        DEFAULT_MODULE_COLOR_CYCLE[idx % DEFAULT_MODULE_COLOR_CYCLE.length];
+      used.add(nextDistinct);
+      changed = true;
+      return { ...sub, colorId: nextDistinct };
+    });
+
+    if (!changed) return mod;
+    return { ...mod, subjects: nextSubjects };
+  });
+}
+
+export function normalizeParsedAcademicModules(
+  rawModules: Array<{
+    name?: string;
+    targetEcs?: number;
+    colorId?: string;
+    subjects?: Array<{
+      code?: string;
+      name?: string;
+      ecs?: number;
+      colorId?: string;
+      linkGroup?: string;
+    }>;
+  }>
+): AcademicModule[] {
+  const validColorIds = new Set(GOOGLE_CALENDAR_COLORS.map((c) => c.id));
+  const stamp = Date.now();
+
+  return ensureDistinctSubjectColors(
+    (Array.isArray(rawModules) ? rawModules : [])
+      .filter((m) => typeof m?.name === 'string' && m.name.trim().length > 0)
+      .map((mod, mIdx) => {
+        const cycleModColor =
+          DEFAULT_MODULE_COLOR_CYCLE[mIdx % DEFAULT_MODULE_COLOR_CYCLE.length];
+        const modColor =
+          typeof mod.colorId === 'string' && validColorIds.has(mod.colorId)
+            ? mod.colorId
+            : cycleModColor;
+        const subjectsRaw = Array.isArray(mod.subjects) ? mod.subjects : [];
+        const mappedSubjects: AcademicSubject[] = subjectsRaw
+          .filter(
+            (s) =>
+              (typeof s?.code === 'string' && s.code.trim().length > 0) ||
+              (typeof s?.name === 'string' && s.name.trim().length > 0)
+          )
+          .map((sub, sIdx) => {
+            const fallbackSubColor =
+              DEFAULT_MODULE_COLOR_CYCLE[(mIdx + sIdx) % DEFAULT_MODULE_COLOR_CYCLE.length];
+            const ecsNum =
+              typeof sub.ecs === 'number' && Number.isFinite(sub.ecs) && sub.ecs >= 0
+                ? sub.ecs
+                : 5;
+            const code = (sub.code || sub.name || `SUB-${sIdx + 1}`).trim().toUpperCase();
+            const name = (sub.name || sub.code || 'Subject').trim();
+            const subColor =
+              typeof sub.colorId === 'string' && validColorIds.has(sub.colorId)
+                ? sub.colorId
+                : validColorIds.has(fallbackSubColor)
+                ? fallbackSubColor
+                : modColor;
+            const rawLinkGroup =
+              typeof sub.linkGroup === 'string' &&
+              sub.linkGroup.trim() &&
+              sub.linkGroup.trim().toLowerCase() !== 'null'
+                ? sub.linkGroup.trim()
+                : undefined;
+            return {
+              id: `sub-${stamp}-${mIdx}-${sIdx}`,
+              code,
+              name,
+              ecs: ecsNum,
+              colorId: subColor,
+              ...(rawLinkGroup ? { linkGroup: rawLinkGroup } : {}),
+            };
+          });
+
+        // Only keep linkGroup when 2+ subjects in the module share it
+        const groupCounts = new Map<string, number>();
+        for (const s of mappedSubjects) {
+          if (s.linkGroup) {
+            groupCounts.set(s.linkGroup, (groupCounts.get(s.linkGroup) ?? 0) + 1);
+          }
+        }
+        const cleanedSubjects = mappedSubjects.map((s) =>
+          s.linkGroup && (groupCounts.get(s.linkGroup) ?? 0) >= 2
+            ? s
+            : { ...s, linkGroup: undefined }
+        );
+
+        // Keep subjects sharing the same linkGroup adjacent so the connecting line is always continuous
+        const orderedSubjects: AcademicSubject[] = [];
+        const visited = new Set<number>();
+        for (let i = 0; i < cleanedSubjects.length; i += 1) {
+          if (visited.has(i)) continue;
+          const cur = cleanedSubjects[i];
+          visited.add(i);
+          orderedSubjects.push(cur);
+          if (cur.linkGroup) {
+            for (let j = i + 1; j < cleanedSubjects.length; j += 1) {
+              if (!visited.has(j) && cleanedSubjects[j].linkGroup === cur.linkGroup) {
+                visited.add(j);
+                orderedSubjects.push(cleanedSubjects[j]);
+              }
+            }
+          }
+        }
+
+        const sumEcs = orderedSubjects.reduce((acc, s) => acc + s.ecs, 0);
+        const targetEcs =
+          typeof mod.targetEcs === 'number' && Number.isFinite(mod.targetEcs) && mod.targetEcs > 0
+            ? mod.targetEcs
+            : sumEcs > 0
+            ? sumEcs
+            : 15;
+
+        return {
+          id: `mod-${stamp}-${mIdx}`,
+          name: mod.name!.trim(),
+          targetEcs,
+          colorId: modColor,
+          subjects: orderedSubjects,
+        };
+      })
+  );
+}
+
+export interface SubjectLinkCluster {
+  id: string;
+  isLinked: boolean;
+  linkGroup?: string;
+  combinedEcs: number;
+  subjects: AcademicSubject[];
+}
+
+/**
+ * Groups module subjects into visual clusters: 2+ subjects sharing a `linkGroup`
+ * form a single linked cluster (with combined EC sum); others stand alone.
+ */
+export function groupModuleSubjects(subjects: AcademicSubject[]): SubjectLinkCluster[] {
+  const counts = new Map<string, number>();
+  for (const sub of subjects) {
+    if (sub.linkGroup) {
+      counts.set(sub.linkGroup, (counts.get(sub.linkGroup) ?? 0) + 1);
+    }
+  }
+
+  const clusters: SubjectLinkCluster[] = [];
+  const consumed = new Set<string>();
+
+  for (const sub of subjects) {
+    if (consumed.has(sub.id)) continue;
+    const grp = sub.linkGroup;
+    if (grp && (counts.get(grp) ?? 0) >= 2) {
+      const members = subjects.filter((s) => s.linkGroup === grp);
+      for (const m of members) consumed.add(m.id);
+      const combinedEcs = members.reduce(
+        (sum, m) => sum + (Number.isFinite(m.ecs) && m.ecs > 0 ? m.ecs : 0),
+        0
+      );
+      clusters.push({
+        id: `cluster-${grp}`,
+        isLinked: true,
+        linkGroup: grp,
+        combinedEcs,
+        subjects: members,
+      });
+    } else {
+      consumed.add(sub.id);
+      clusters.push({
+        id: `cluster-${sub.id}`,
+        isLinked: false,
+        combinedEcs: Number.isFinite(sub.ecs) && sub.ecs > 0 ? sub.ecs : 0,
+        subjects: [sub],
+      });
+    }
+  }
+
+  return clusters;
+}
+
+function normalizeKey(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export interface AutonomousPlanResult {
+  modules: AcademicModule[];
+  assignments: CanvasAssignmentItem[];
+  exams: ExamItem[];
+}
+
+function isModulePlaceholderSubject(
+  sub: Pick<AcademicSubject, 'code' | 'name'>,
+  moduleName: string
+): boolean {
+  const modNorm = normalizeKey(moduleName);
+  const subNameNorm = normalizeKey(sub.name);
+  const subCodeNorm = normalizeKey(sub.code);
+  if (
+    subCodeNorm === 'course' ||
+    subCodeNorm === 'exam' ||
+    subCodeNorm === 'general' ||
+    subNameNorm === modNorm ||
+    subCodeNorm === modNorm
+  ) {
+    return true;
+  }
+  const modNum = /^module\s*(\d+)/i.exec(moduleName.trim())?.[1];
+  if (modNum && (subCodeNorm === `mod${modNum}` || subCodeNorm === `m${modNum}`)) {
+    return true;
+  }
+  return false;
+}
+
+function mergeModuleSubjects(
+  existing: AcademicSubject[],
+  incoming: AcademicSubject[]
+): AcademicSubject[] {
+  const merged = [...existing];
+  for (const sub of incoming) {
+    const codeKey = normalizeKey(sub.code);
+    const nameKey = normalizeKey(sub.name);
+    const idx = merged.findIndex(
+      (s) =>
+        (codeKey && normalizeKey(s.code) === codeKey) ||
+        (nameKey && normalizeKey(s.name) === nameKey)
+    );
+    if (idx >= 0) {
+      merged[idx] = {
+        ...merged[idx],
+        ...sub,
+        ecs: sub.ecs > 0 ? sub.ecs : merged[idx].ecs,
+        linkGroup: sub.linkGroup ?? merged[idx].linkGroup,
+      };
+    } else {
+      merged.push(sub);
+    }
+  }
+  return merged;
+}
+
+const EXPLICIT_EXAM_TITLE_RE =
+  /\b(midterm|final\s+exam|written\s+exam|oral\s+exam|retake|resit|re-sit|tentamen|herkansing|exam)\b/i;
+
+const EXAM_PREP_WORK_RE =
+  /\b(prep|preparation|practice|study|review|worksheet|homework|workshop)\b/i;
+
+const RETAKE_EXAM_RE =
+  /\b(retake|resit|re-sit|second chance|makeup|make-up|herkansing)\b/i;
+
+function isGenericCourseLabel(code?: string): boolean {
+  const key = normalizeKey(code || '');
+  return (
+    !key ||
+    key === 'course' ||
+    key === 'exam' ||
+    key === 'general' ||
+    /^(mod|module)\d*$/.test(key)
+  );
+}
+
+function inferSubjectStemFromExamTitle(title: string): string | null {
+  const stripped = title
+    .replace(
+      /\b(midterm|final|written|oral|resit|retake|re-sit|herkansing|tentamen|makeup|make-up|exam|test|assessment|prep|part\s+\d+)\b/gi,
+      ' '
+    )
+    .replace(/[:\-–|()[\]]/g, ' ')
+    .replace(/\b(of|for|in|on|the)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.length >= 3 ? stripped : null;
+}
+
+function buildCodeFromSubjectStem(stem: string): string {
+  const explicit = extractCourseCodeFromText(stem);
+  if (explicit) return explicit;
+  const cleaned = stem.trim();
+  if (cleaned.length <= 12) return cleaned.toUpperCase();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .map((w) => w.slice(0, 4).toUpperCase())
+      .join(' ')
+      .slice(0, 12)
+      .trim();
+  }
+  return cleaned.slice(0, 12).toUpperCase();
+}
+
+function bindExamsToModuleSubjects(
+  exams: ExamItem[],
+  modules: AcademicModule[]
+): ExamItem[] {
+  return exams.map((exam) => {
+    const matched = matchSubjectInModules(
+      `${exam.courseCode} ${exam.courseName} ${exam.title}`,
+      modules,
+      exam.subjectId
+    );
+    if (matched) {
+      return {
+        ...exam,
+        subjectId: matched.subject.id,
+        courseCode: isGenericCourseLabel(exam.courseCode)
+          ? matched.subject.code
+          : exam.courseCode,
+        courseName:
+          isGenericCourseLabel(exam.courseName) || exam.courseName === exam.courseCode
+            ? matched.subject.name
+            : exam.courseName,
+      };
+    }
+
+    if (isGenericCourseLabel(exam.courseCode)) {
+      const codeFromText = extractCourseCodeFromText(
+        `${exam.title} ${exam.courseName}`
+      );
+      if (codeFromText) {
+        return {
+          ...exam,
+          courseCode: codeFromText,
+          courseName: isGenericCourseLabel(exam.courseName)
+            ? codeFromText
+            : exam.courseName,
+        };
+      }
+      const stem = inferSubjectStemFromExamTitle(exam.title);
+      if (stem) {
+        return {
+          ...exam,
+          courseCode: buildCodeFromSubjectStem(stem),
+          courseName: isGenericCourseLabel(exam.courseName)
+            ? stem
+            : exam.courseName,
+        };
+      }
+    }
+
+    return exam;
+  });
+}
+
+function reconcilePerModuleSubjects(
+  modules: AcademicModule[],
+  assignments: CanvasAssignmentItem[]
+): AcademicModule[] {
+  const candidates: Array<{ code: string; name: string }> = [];
+  const seenCandidateKeys = new Set<string>();
+
+  const registerCandidate = (rawCode?: string, rawName?: string) => {
+    const code = (rawCode || '').trim().toUpperCase();
+    const name = (rawName || rawCode || '').trim();
+    const codeKey = normalizeKey(code);
+    const nameKey = normalizeKey(name);
+    if (!codeKey || isGenericCourseLabel(code)) return;
+    if (/^(mod|module)\d*$/.test(codeKey) || /^module\d*$/.test(nameKey)) return;
+    const key = codeKey || nameKey;
+    if (seenCandidateKeys.has(key)) return;
+    seenCandidateKeys.add(key);
+    candidates.push({ code: code || name.toUpperCase(), name: name || code });
+  };
+
+  // Derive module subjects strictly from assignments & module syllabus, never from standalone exams
+  for (const a of assignments) {
+    if (!isGenericCourseLabel(a.courseCode)) {
+      registerCandidate(a.courseCode, a.courseName);
+    } else if (!isGenericCourseLabel(a.courseName)) {
+      registerCandidate(buildCodeFromSubjectStem(a.courseName), a.courseName);
+    }
+  }
+
+  if (modules.length === 0) {
+    if (candidates.length === 0) return [];
+    const subjects: AcademicSubject[] = candidates.map((c, idx) => ({
+      id: `sub-auto-${Date.now()}-${idx}`,
+      code: c.code,
+      name: c.name,
+      ecs: 0,
+      colorId: DEFAULT_MODULE_COLOR_CYCLE[idx % DEFAULT_MODULE_COLOR_CYCLE.length],
+    }));
+    return [
+      {
+        id: `mod-auto-${Date.now()}`,
+        name: 'Module 1',
+        targetEcs: 15,
+        colorId: '9',
+        subjects,
+      },
+    ];
+  }
+
+  const next = modules.map((m) => ({ ...m, subjects: [...m.subjects] }));
+  const primary = next[0];
+
+  // Drop redundant catch-all subject matching "Module 1" when real subjects exist
+  const nonPlaceholder = primary.subjects.filter(
+    (s) => !isModulePlaceholderSubject(s, primary.name)
+  );
+  if (nonPlaceholder.length > 0 || candidates.length > 0) {
+    primary.subjects = nonPlaceholder;
+  }
+
+  // Ensure any subject named in pasted assignments/exams exists under the active module
+  const usedColors = new Set(primary.subjects.map((s) => s.colorId));
+  let addedIdx = 0;
+  for (const cand of candidates) {
+    const alreadyMatched = matchSubjectInModules(
+      `${cand.code} ${cand.name}`,
+      next
+    );
+    if (!alreadyMatched) {
+      const nextColor =
+        DEFAULT_MODULE_COLOR_CYCLE.find((c) => !usedColors.has(c)) ??
+        DEFAULT_MODULE_COLOR_CYCLE[
+          (primary.subjects.length + addedIdx) % DEFAULT_MODULE_COLOR_CYCLE.length
+        ];
+      usedColors.add(nextColor);
+      primary.subjects.push({
+        id: `sub-auto-${Date.now()}-${addedIdx}`,
+        code: cand.code,
+        name: cand.name,
+        ecs: 0,
+        colorId: nextColor,
+      });
+      addedIdx += 1;
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Combines newly imported modules, assignments, and exams with current state.
+ * Never auto-creates study/work tasks or calendar study blocks — only submission
+ * due dates are plotted separately on the schedule.
+ */
+export function buildAutonomousPlan(params: {
+  incomingModules: AcademicModule[];
+  incomingAssignments: CanvasAssignmentItem[];
+  incomingExams: ExamItem[];
+  existingModules: AcademicModule[];
+  existingAssignments: CanvasAssignmentItem[];
+  existingExams: ExamItem[];
+  hadCustomImport: boolean;
+}): AutonomousPlanResult {
+
+  let nextModules: AcademicModule[] = params.hadCustomImport
+    ? [...params.existingModules]
+    : [];
+
+  if (params.incomingModules.length > 0) {
+    if (!params.hadCustomImport || nextModules.length === 0) {
+      nextModules = params.incomingModules;
+    } else {
+      const merged = [...nextModules];
+      for (const inc of params.incomingModules) {
+        const incKey = normalizeKey(inc.name);
+        let idx = merged.findIndex((m) => normalizeKey(m.name) === incKey);
+        if (idx < 0 && merged.length === 1 && incKey === 'module1') {
+          idx = 0;
+        }
+        if (idx >= 0) {
+          merged[idx] = {
+            ...merged[idx],
+            name:
+              inc.name.length > merged[idx].name.length
+                ? inc.name
+                : merged[idx].name,
+            targetEcs: inc.targetEcs || merged[idx].targetEcs,
+            subjects: mergeModuleSubjects(merged[idx].subjects, inc.subjects),
+          };
+        } else {
+          merged.push(inc);
+        }
+      }
+      nextModules = merged;
+    }
+  } else if (
+    !params.hadCustomImport &&
+    params.incomingAssignments.length === 0 &&
+    params.incomingExams.length === 0
+  ) {
+    nextModules = params.existingModules;
+  }
+
+  // Promote any exam accidentally classified as an assignment into the Exams section
+  const effectiveAssignments: CanvasAssignmentItem[] = [];
+  const effectiveExams: ExamItem[] = [...params.incomingExams];
+  const seenIncomingExamKeys = new Set(
+    effectiveExams.map((e) => normalizeKey(`${e.courseCode}-${e.title}`))
+  );
+
+  for (const item of params.incomingAssignments) {
+    if (EXPLICIT_EXAM_TITLE_RE.test(item.title) && !EXAM_PREP_WORK_RE.test(item.title)) {
+      const dedupKey = normalizeKey(`${item.courseCode}-${item.title}`);
+      if (!seenIncomingExamKeys.has(dedupKey)) {
+        seenIncomingExamKeys.add(dedupKey);
+        effectiveExams.push({
+          id: `promoted-exam-${item.id}`,
+          courseCode: item.courseCode,
+          courseName: item.courseName,
+          title: item.title,
+          dateTime: item.dueAt ?? '',
+          isRetake: /\b(retake|resit|re-sit|second chance|makeup|make-up)\b/i.test(
+            item.title
+          ),
+          source: item.source === 'preview' ? 'preview' : 'canvas',
+        });
+      }
+    } else {
+      effectiveAssignments.push(item);
+    }
+  }
+
+  nextModules = reconcilePerModuleSubjects(nextModules, effectiveAssignments);
+
+  const assignmentPool = params.hadCustomImport
+    ? [...params.existingAssignments]
+    : [];
+  for (const item of effectiveAssignments) {
+    const matched = matchSubjectInModules(
+      `${item.courseCode} ${item.courseName} ${item.title}`,
+      nextModules
+    );
+    const enrichedItem =
+      matched && isGenericCourseLabel(item.courseCode)
+        ? {
+            ...item,
+            courseCode: matched.subject.code,
+            courseName: matched.subject.name,
+          }
+        : item;
+    const key = normalizeKey(`${enrichedItem.courseCode}-${enrichedItem.title}`);
+    const existingIdx = assignmentPool.findIndex(
+      (a) => normalizeKey(`${a.courseCode}-${a.title}`) === key
+    );
+    if (existingIdx >= 0) {
+      const prev = assignmentPool[existingIdx];
+      assignmentPool[existingIdx] = {
+        ...enrichedItem,
+        submitted: enrichedItem.submitted ?? prev.submitted,
+        submittedAt: enrichedItem.submittedAt ?? prev.submittedAt,
+        personalNote: enrichedItem.personalNote ?? prev.personalNote,
+      };
+    } else {
+      assignmentPool.push(enrichedItem);
+    }
+  }
+  const nextAssignments = sortAssignmentsByDue(
+    !params.hadCustomImport
+      ? assignmentPool
+      : assignmentPool.length > 0 || effectiveAssignments.length > 0
+      ? assignmentPool
+      : params.existingAssignments
+  );
+
+  const boundIncomingExams = bindExamsToModuleSubjects(effectiveExams, nextModules);
+  const examPool = params.hadCustomImport ? [...params.existingExams] : [];
+  for (const exam of boundIncomingExams) {
+    const key = normalizeKey(`${exam.courseCode}-${exam.title}`);
+    const existingIdx = examPool.findIndex(
+      (e) => normalizeKey(`${e.courseCode}-${e.title}`) === key
+    );
+    if (existingIdx >= 0) {
+      examPool[existingIdx] = exam;
+    } else {
+      examPool.push(exam);
+    }
+  }
+  const nextExams = sortExamsByDate(
+    bindExamsToModuleSubjects(
+      !params.hadCustomImport
+        ? examPool
+        : examPool.length > 0 || effectiveExams.length > 0
+        ? examPool
+        : params.existingExams,
+      nextModules
+    )
+  );
+
+  return {
+    modules: nextModules,
+    assignments: nextAssignments,
+    exams: nextExams,
+  };
+}
+
+const PREVIEW_ACADEMIC_EVENT_IDS = new Set([
+  'preview-ev-1',
+  'preview-ev-2',
+  'preview-ev-4',
+]);
+
+/**
+ * Filters out sample academic events when resetting preview data
+ * while preserving personal / daily-life calendar events.
+ */
+export function filterOutModuleCalendarEvents<T extends { id: string }>(
+  events: T[],
+  trackedAutoEventIds: ReadonlySet<string> = new Set()
+): T[] {
+  return events.filter(
+    (ev) =>
+      !trackedAutoEventIds.has(ev.id) &&
+      !ev.id.startsWith('auto-ev-') &&
+      !PREVIEW_ACADEMIC_EVENT_IDS.has(ev.id)
+  );
+}
+
+/**
+ * Completed tasks remain visible & crossed out through the end of the local day
+ * they were checked off, then automatically clear/reset on the following day.
+ */
+export function isTaskVisibleInActiveList(
+  task: Pick<TodoTaskItem, 'completed' | 'completedAt' | 'updatedAt'>,
+  now: Date = new Date()
+): boolean {
+  if (!task.completed) return true;
+  const completedKey = toLocalDateKey(task.completedAt || task.updatedAt);
+  const todayKey = toLocalDateKey(now);
+  return completedKey === todayKey;
+}
+
+/**
+ * Keeps completed assignments visible in Upcoming for at least 24 hours
+ * (or the same calendar day) before clearing them out into History.
+ */
+export function isAssignmentVisibleInUpcoming(
+  completion: AssignmentCompletionStatus,
+  now: Date = new Date()
+): boolean {
+  if (!completion.isCompleted) return true;
+  if (!completion.completedAt) return true;
+  const completedMs = new Date(completion.completedAt).getTime();
+  if (Number.isNaN(completedMs)) return true;
+  const ageMs = now.getTime() - completedMs;
+  if (ageMs < 24 * 60 * 60 * 1000) return true;
+  return toLocalDateKey(completion.completedAt) === toLocalDateKey(now);
+}
+
+/**
+ * Synchronizes completed tasks into the persistent all-time History archive,
+ * retaining previous days' archived items while removing items uncompleted today.
+ */
+export function syncCompletedTasksToHistory(
+  tasks: TodoTaskItem[],
+  existingHistory: TaskHistoryEntry[]
+): TaskHistoryEntry[] {
+  const byId = new Map<string, TaskHistoryEntry>();
+  for (const entry of existingHistory) {
+    byId.set(entry.id, entry);
+  }
+
+  for (const task of tasks) {
+    if (task.completed) {
+      byId.set(task.id, {
+        id: task.id,
+        title: task.title,
+        category: task.category,
+        workType: task.workType,
+        subjectId: task.subjectId,
+        notes: task.notes,
+        completedAt: task.completedAt || task.updatedAt || new Date().toISOString(),
+      });
+    } else if (byId.has(task.id)) {
+      byId.delete(task.id);
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = new Date(b.completedAt).getTime();
+    const ta = new Date(a.completedAt).getTime();
+    return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+  });
+}
+
+/**
+ * Synchronizes submitted assignments into the persistent History archive
+ * alongside completed tasks (removing entries when unchecked).
+ */
+export function syncCompletedAssignmentsToHistory(
+  assignments: CanvasAssignmentItem[],
+  existingHistory: TaskHistoryEntry[]
+): TaskHistoryEntry[] {
+  const byId = new Map<string, TaskHistoryEntry>();
+  for (const entry of existingHistory) {
+    byId.set(entry.id, entry);
+  }
+
+  let changed = false;
+  for (const item of assignments) {
+    const histId = `assign-hist-${item.id}`;
+    if (item.submitted) {
+      const nextCompletedAt = item.submittedAt || new Date().toISOString();
+      const prev = byId.get(histId);
+      if (
+        !prev ||
+        prev.title !== item.title ||
+        prev.notes !== item.courseCode ||
+        prev.completedAt !== nextCompletedAt
+      ) {
+        byId.set(histId, {
+          id: histId,
+          title: item.title,
+          category: 'study_uni',
+          workType: 'submission',
+          notes: item.courseCode,
+          completedAt: nextCompletedAt,
+        });
+        changed = true;
+      }
+    } else if (byId.has(histId)) {
+      byId.delete(histId);
+      changed = true;
+    }
+  }
+
+  if (!changed) return existingHistory;
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const tb = new Date(b.completedAt).getTime();
+    const ta = new Date(a.completedAt).getTime();
+    return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+  });
+}
+
+const NON_COURSE_CODE_PREFIXES = new Set([
+  'HALL',
+  'ROOM',
+  'BLDG',
+  'FLOOR',
+  'SUITE',
+  'APT',
+  'BOX',
+  'PAGE',
+  'PART',
+  'STEP',
+  'WEEK',
+  'TERM',
+  'YEAR',
+  'JAN',
+  'FEB',
+  'MAR',
+  'APR',
+  'MAY',
+  'JUN',
+  'JUL',
+  'AUG',
+  'SEP',
+  'OCT',
+  'NOV',
+  'DEC',
+]);
+
+export function extractCourseCodeFromText(text: string): string | null {
+  const regex = /\b([A-Za-z]{2,5})\s*-?\s*(\d{3,4}[A-Za-z]?)\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const prefix = match[1].toUpperCase();
+    if (!NON_COURSE_CODE_PREFIXES.has(prefix)) {
+      return `${prefix} ${match[2].toUpperCase()}`;
+    }
+  }
+  return null;
+}
+
+function hashCourseCodeColorId(courseCode: string): string {
+  let hash = 0;
+  for (let i = 0; i < courseCode.length; i += 1) {
+    hash = (hash * 31 + courseCode.charCodeAt(i)) >>> 0;
+  }
+  return DEFAULT_MODULE_COLOR_CYCLE[hash % DEFAULT_MODULE_COLOR_CYCLE.length];
+}
+
+/**
+ * Automatically maps imported Google Calendar classes, study sessions, exams,
+ * and daily events into our consistent module/subject color coding without mutating upstream data.
+ */
+export function autoColorizeCalendarEvents(
+  events: CalendarEventItem[],
+  modules: AcademicModule[]
+): CalendarEventItem[] {
+  return events.map((ev) => {
+    const combinedText = `${ev.title} ${ev.description ?? ''}`.trim();
+    const matched = matchSubjectInModules(combinedText, modules);
+    const courseCode = matched ? null : extractCourseCodeFromText(ev.title);
+    const isAcademic =
+      Boolean(matched) ||
+      Boolean(courseCode) ||
+      Boolean(ev.workType) ||
+      ACADEMIC_CONTEXT_RE.test(combinedText);
+
+    if (ev.isReminder && !isAcademic) {
+      return {
+        ...ev,
+        colorId: GENERAL_EVENT_COLOR_ID,
+      };
+    }
+
+    if (isAcademic) {
+      const workType = ev.workType ?? inferWorkTypeFromText(combinedText);
+      let colorId: string;
+      if (matched) {
+        colorId = resolveStudyBlockColorId(workType, matched.subject, matched.module);
+      } else if (courseCode) {
+        const syntheticSubject: AcademicSubject = {
+          id: `auto-sub-${courseCode}`,
+          code: courseCode,
+          name: courseCode,
+          ecs: 0,
+          colorId: hashCourseCodeColorId(courseCode),
+        };
+        colorId = resolveStudyBlockColorId(workType, syntheticSubject, null);
+      } else {
+        colorId = resolveStudyBlockColorId(workType, null, null);
+      }
+
+      if (ev.source === 'google' || !ev.colorId || !ev.workType) {
+        return {
+          ...ev,
+          workType,
+          colorId,
+        };
+      }
+      return ev;
+    }
+
+    if (ev.source === 'google' && !ev.colorId) {
+      return {
+        ...ev,
+        colorId: GENERAL_EVENT_COLOR_ID,
+      };
+    }
+
+    return ev;
+  });
+}
+
+function normalizeTaskEventLinkKey(title: string): string {
+  const cleaned = title
+    .replace(/^(Study|Work|Submit|Submission|Assignment|Test|Exam|Daily|Exam Prep)\s*[:·-]\s*/i, '')
+    .replace(/^Work on\s+/i, '')
+    .replace(/^([A-Z]{2,5}\s*-?\s*\d{2,4}[A-Z]?)\s*:\s*Prep for\s+/i, '$1 ')
+    .replace(/^Prep for\s+/i, '')
+    .trim();
+  return normalizeKey(cleaned);
+}
+
+export function isTaskAlreadyOnCalendar(
+  task: TodoTaskItem,
+  events: CalendarEventItem[]
+): boolean {
+  if (task.calendarEventId && events.some((ev) => ev.id === task.calendarEventId)) {
+    return true;
+  }
+  const taskKey = normalizeTaskEventLinkKey(task.title);
+  if (!taskKey) return false;
+  return events.some(
+    (ev) =>
+      ev.linkedTaskId === task.id ||
+      normalizeTaskEventLinkKey(ev.title) === taskKey
+  );
+}
+
+/**
+ * Prevents redundant submission chips when an assignment deadline is already shown
+ * as a dedicated submission task or calendar submission event on that day.
+ */
+export function isAssignmentSubmissionOnCalendar(
+  assignment: CanvasAssignmentItem,
+  events: CalendarEventItem[],
+  tasks: TodoTaskItem[]
+): boolean {
+  if (!assignment.dueAt) return false;
+  const dueKey = toLocalDateKey(assignment.dueAt);
+  const assignNorm = normalizeKey(assignment.title);
+  if (!assignNorm) return false;
+
+  const hasSubmissionEvent = events.some((ev) => {
+    if (toLocalDateKey(ev.start) !== dueKey) return false;
+    if (ev.workType !== 'submission') return false;
+    return normalizeTaskEventLinkKey(ev.title).includes(assignNorm);
+  });
+  if (hasSubmissionEvent) return true;
+
+  return tasks.some((t) => {
+    if (!t.due || toLocalDateKey(t.due) !== dueKey) return false;
+    if (t.workType !== 'submission') return false;
+    return normalizeTaskEventLinkKey(t.title).includes(assignNorm);
+  });
+}
+
+/**
+ * Interprets TimeEdit / Google Calendar exam blocks (e.g. "Exam of Linear Algebra",
+ * "CHEM 112 Retake", "Algorithms Tentamen") directly into ExamItem entries so exams
+ * imported from calendar feeds appear in Upcoming -> Exams even when absent from Canvas.
+ */
+export function extractExamsFromCalendarEvents(
+  events: CalendarEventItem[],
+  modules: AcademicModule[]
+): ExamItem[] {
+  const extracted: ExamItem[] = [];
+
+  for (const ev of events) {
+    if (ev.id.startsWith('submission-ev-') || ev.isReminder) continue;
+    const title = ev.title.trim();
+    if (!title) continue;
+    if (!EXPLICIT_EXAM_TITLE_RE.test(title)) continue;
+    if (EXAM_PREP_WORK_RE.test(title) || /^exam prep\b/i.test(title)) continue;
+
+    const combinedText = `${title} ${ev.description ?? ''}`.trim();
+    const matched = matchSubjectInModules(combinedText, modules);
+    const codeFromTitle = extractCourseCodeFromText(title);
+    const inferredStem = inferSubjectStemFromExamTitle(title);
+
+    const courseCode =
+      matched?.subject.code ??
+      codeFromTitle ??
+      (inferredStem ? buildCodeFromSubjectStem(inferredStem) : 'EXAM');
+    const courseName =
+      matched?.subject.name ?? inferredStem ?? codeFromTitle ?? 'Exam';
+
+    extracted.push({
+      id: `cal-exam-${ev.id}`,
+      courseCode,
+      courseName,
+      title,
+      dateTime: ev.start,
+      location: ev.location || undefined,
+      isRetake: RETAKE_EXAM_RE.test(combinedText),
+      subjectId: matched?.subject.id,
+      source: 'calendar',
+    });
+  }
+
+  return extracted;
+}
+
+/**
+ * Merges stored (Canvas/manual) exams with calendar-detected exam blocks (TimeEdit/Google),
+ * binding subject IDs cleanly and eliminating duplicates without touching Module subjects.
+ */
+export function mergeCalendarAndStoredExams(
+  storedExams: ExamItem[],
+  events: CalendarEventItem[],
+  modules: AcademicModule[],
+  dismissedExamIds: ReadonlySet<string> = new Set()
+): ExamItem[] {
+  const boundStored = bindExamsToModuleSubjects(
+    storedExams.filter((e) => !dismissedExamIds.has(e.id)),
+    modules
+  );
+  const fromCalendar = extractExamsFromCalendarEvents(events, modules).filter(
+    (e) => !dismissedExamIds.has(e.id)
+  );
+
+  const merged = [...boundStored];
+
+  for (const calExam of fromCalendar) {
+    const calDate = calExam.dateTime ? toLocalDateKey(calExam.dateTime) : '';
+    const calTitleKey = normalizeKey(calExam.title);
+    const calSubjectKey = normalizeKey(
+      `${calExam.courseCode}-${calExam.isRetake ? 'retake' : 'normal'}`
+    );
+
+    const existingIdx = merged.findIndex((existing) => {
+      if (
+        normalizeKey(`${existing.courseCode}-${existing.title}`) ===
+        normalizeKey(`${calExam.courseCode}-${calExam.title}`)
+      ) {
+        return true;
+      }
+      if (calTitleKey && normalizeKey(existing.title) === calTitleKey) {
+        return true;
+      }
+      if (calDate && existing.dateTime && toLocalDateKey(existing.dateTime) === calDate) {
+        if (existing.subjectId && calExam.subjectId && existing.subjectId === calExam.subjectId) {
+          return Boolean(existing.isRetake) === Boolean(calExam.isRetake);
+        }
+        if (
+          normalizeKey(`${existing.courseCode}-${existing.isRetake ? 'retake' : 'normal'}`) ===
+          calSubjectKey
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    if (existingIdx >= 0) {
+      const existing = merged[existingIdx];
+      merged[existingIdx] = {
+        ...existing,
+        location: existing.location || calExam.location,
+        subjectId: existing.subjectId || calExam.subjectId,
+      };
+    } else {
+      merged.push(calExam);
+    }
+  }
+
+  return sortExamsByDate(merged);
+}
+
+/**
+ * Converts Canvas assignment due dates into timed submission markers placed directly on the
+ * hourly schedule grid (never in the top Daily Uni Life reminder header row).
+ */
+export function buildSubmissionCalendarEvents(
+  assignments: CanvasAssignmentItem[],
+  existingEvents: CalendarEventItem[],
+  tasks: TodoTaskItem[],
+  modules: AcademicModule[]
+): CalendarEventItem[] {
+  const result: CalendarEventItem[] = [];
+  for (const assignment of assignments) {
+    if (!assignment.dueAt) continue;
+    if (isAssignmentSubmissionOnCalendar(assignment, existingEvents, tasks)) {
+      continue;
+    }
+
+    const dueDt = new Date(assignment.dueAt);
+    if (Number.isNaN(dueDt.getTime())) continue;
+
+    const minStartDt = new Date(dueDt);
+    minStartDt.setHours(6, 0, 0, 0);
+
+    const endDt = new Date(dueDt);
+    if (endDt.getHours() < 6) {
+      endDt.setHours(6, 45, 0, 0);
+    }
+
+    const startDt = new Date(endDt.getTime() - 45 * 60 * 1000);
+    const clampedStart = startDt.getTime() < minStartDt.getTime() ? minStartDt : startDt;
+
+    const matched = matchSubjectInModules(
+      `${assignment.courseCode} ${assignment.courseName} ${assignment.title}`,
+      modules
+    );
+    const colorId = resolveStudyBlockColorId(
+      'submission',
+      matched?.subject,
+      matched?.module
+    );
+
+    const subjectLabel = (
+      matched?.subject?.name ||
+      assignment.courseName ||
+      assignment.courseCode
+    ).trim();
+
+    result.push({
+      id: `submission-ev-${assignment.id}`,
+      title: assignment.title.trim() || assignment.courseCode,
+      subjectLabel,
+      start: clampedStart.toISOString(),
+      end: endDt.toISOString(),
+      isAllDay: false,
+      isReminder: false,
+      description: assignment.hasDescription
+        ? assignment.plainDescription
+        : undefined,
+      colorId,
+      workType: 'submission',
+      source: 'preview',
+    });
+  }
+  return result;
+}
+
+export interface AssignmentCompletionStatus {
+  isCompleted: boolean;
+  completedAt?: string;
+  statusLabel?: 'Submitted' | 'Submitted late';
+}
+
+/**
+ * Matches a Canvas/Upcoming assignment against completed To-Do tasks and persistent
+ * History entries so completed items move to Finished with "Submitted" or "Submitted late"
+ * instead of continuing to show as overdue.
+ */
+export function resolveAssignmentCompletion(
+  assignment: CanvasAssignmentItem,
+  tasks: TodoTaskItem[],
+  history: TaskHistoryEntry[]
+): AssignmentCompletionStatus {
+  if (assignment.submitted) {
+    if (assignment.dueAt && assignment.submittedAt) {
+      const dueMs = new Date(assignment.dueAt).getTime();
+      const doneMs = new Date(assignment.submittedAt).getTime();
+      if (!Number.isNaN(dueMs) && !Number.isNaN(doneMs) && doneMs > dueMs) {
+        return {
+          isCompleted: true,
+          completedAt: assignment.submittedAt,
+          statusLabel: 'Submitted late',
+        };
+      }
+    }
+    return {
+      isCompleted: true,
+      completedAt: assignment.submittedAt,
+      statusLabel: 'Submitted',
+    };
+  }
+
+  const titleKey = normalizeKey(assignment.title);
+  const cleanTitleKey = normalizeTaskEventLinkKey(assignment.title);
+  if (!titleKey && !cleanTitleKey) {
+    return { isCompleted: false };
+  }
+
+  const courseKey = isGenericCourseLabel(assignment.courseCode)
+    ? ''
+    : normalizeKey(assignment.courseCode);
+
+  const candidates: Array<{
+    title: string;
+    completedAt: string;
+    workType?: StudyWorkType;
+  }> = [];
+
+  for (const t of tasks) {
+    if (!t.completed) continue;
+    candidates.push({
+      title: t.title,
+      completedAt: t.completedAt || t.updatedAt,
+      workType: t.workType,
+    });
+  }
+  for (const h of history) {
+    candidates.push({
+      title: h.title,
+      completedAt: h.completedAt,
+      workType: h.workType,
+    });
+  }
+
+  const matching: Array<{
+    completedAt: string;
+    priority: number;
+  }> = [];
+
+  for (const cand of candidates) {
+    if (cand.workType === 'test') continue;
+    const candRawKey = normalizeKey(cand.title);
+    const candCleanKey = normalizeTaskEventLinkKey(cand.title);
+    const titleMatched =
+      (titleKey.length >= 4 &&
+        (candRawKey.includes(titleKey) || candCleanKey.includes(titleKey))) ||
+      (cleanTitleKey.length >= 4 &&
+        (candCleanKey.includes(cleanTitleKey) || candRawKey.includes(cleanTitleKey)));
+    if (!titleMatched) continue;
+
+    if (courseKey) {
+      const explicitCode = extractCourseCodeFromText(cand.title);
+      if (explicitCode && normalizeKey(explicitCode) !== courseKey) {
+        continue;
+      }
+    }
+
+    const priority =
+      cand.workType === 'submission'
+        ? 3
+        : cand.workType === 'assignment'
+        ? 2
+        : 1;
+    matching.push({ completedAt: cand.completedAt, priority });
+  }
+
+  if (matching.length === 0) {
+    return { isCompleted: false };
+  }
+
+  matching.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime();
+  });
+
+  const bestCompletedAt = matching[0].completedAt;
+  if (assignment.dueAt && bestCompletedAt) {
+    const dueMs = new Date(assignment.dueAt).getTime();
+    const doneMs = new Date(bestCompletedAt).getTime();
+    if (!Number.isNaN(dueMs) && !Number.isNaN(doneMs) && doneMs > dueMs) {
+      return {
+        isCompleted: true,
+        completedAt: bestCompletedAt,
+        statusLabel: 'Submitted late',
+      };
+    }
+  }
+
+  return {
+    isCompleted: true,
+    completedAt: bestCompletedAt,
+    statusLabel: 'Submitted',
+  };
+}
+
+export interface DailyProgressPoint {
+  dateKey: string;
+  dayLabel: string;
+  completed: number;
+  remaining: number;
+  total: number;
+}
+
+export interface WeeklyProgressSummary {
+  days: DailyProgressPoint[];
+  totalCompleted: number;
+  totalItems: number;
+  percentage: number;
+}
+
+/**
+ * Computes Sun–Sat task and assignment completion counts from live app state.
+ * Deduplicates entries across active tasks, history archive, and assignments.
+ */
+export function computeWeeklyProgress(
+  weekDates: Date[],
+  tasks: TodoTaskItem[],
+  history: TaskHistoryEntry[],
+  assignments: CanvasAssignmentItem[],
+  now: Date = new Date()
+): WeeklyProgressSummary {
+  const todayKey = toLocalDateKey(now);
+  const buckets = new Map<string, DailyProgressPoint>();
+
+  for (const dt of weekDates) {
+    const key = toLocalDateKey(dt);
+    buckets.set(key, {
+      dateKey: key,
+      dayLabel: HUMAN_DAYS[dt.getDay()],
+      completed: 0,
+      remaining: 0,
+      total: 0,
+    });
+  }
+
+  const increment = (dateKey: string | null, isCompleted: boolean) => {
+    if (!dateKey) return;
+    const bucket = buckets.get(dateKey);
+    if (!bucket) return;
+    if (isCompleted) {
+      bucket.completed += 1;
+    } else {
+      bucket.remaining += 1;
+    }
+    bucket.total += 1;
+  };
+
+  const seenTaskIds = new Set<string>();
+  const activeAssignmentIds = new Set(assignments.map((a) => a.id));
+
+  for (const task of tasks) {
+    seenTaskIds.add(task.id);
+    if (task.completed) {
+      const dateSource = task.completedAt || task.due || task.updatedAt;
+      const dateKey = dateSource ? toLocalDateKey(dateSource) : todayKey;
+      increment(dateKey, true);
+    } else {
+      const dateKey = task.due ? toLocalDateKey(task.due) : todayKey;
+      increment(dateKey, false);
+    }
+  }
+
+  for (const entry of history) {
+    if (seenTaskIds.has(entry.id)) continue;
+    if (entry.id.startsWith('assign-hist-')) {
+      const origId = entry.id.slice('assign-hist-'.length);
+      if (activeAssignmentIds.has(origId)) continue;
+    }
+    if (entry.completedAt) {
+      increment(toLocalDateKey(entry.completedAt), true);
+    }
+  }
+
+  for (const assignment of assignments) {
+    const status = resolveAssignmentCompletion(assignment, tasks, history);
+    if (status.isCompleted) {
+      const dateSource = status.completedAt || assignment.submittedAt || assignment.dueAt;
+      if (dateSource) {
+        increment(toLocalDateKey(dateSource), true);
+      }
+    } else if (assignment.dueAt) {
+      increment(toLocalDateKey(assignment.dueAt), false);
+    }
+  }
+
+  const days = weekDates.map(
+    (dt) =>
+      buckets.get(toLocalDateKey(dt)) ?? {
+        dateKey: toLocalDateKey(dt),
+        dayLabel: HUMAN_DAYS[dt.getDay()],
+        completed: 0,
+        remaining: 0,
+        total: 0,
+      }
+  );
+
+  const totalCompleted = days.reduce((sum, d) => sum + d.completed, 0);
+  const totalItems = days.reduce((sum, d) => sum + d.total, 0);
+  const percentage =
+    totalItems > 0 ? Math.round((totalCompleted / totalItems) * 100) : 0;
+
+  return {
+    days,
+    totalCompleted,
+    totalItems,
+    percentage,
+  };
+}
+
+export interface ChartPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Generates a smooth SVG path using monotone cubic Hermite interpolation
+ * so curves pass through every data point without overshooting bounds.
+ */
+export function buildMonotoneCubicPath(points: ChartPoint[]): string {
+  const n = points.length;
+  if (n < 2) return '';
+  if (n === 2) {
+    return `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)} L ${points[1].x.toFixed(2)} ${points[1].y.toFixed(2)}`;
+  }
+
+  const dx: number[] = [];
+  const dy: number[] = [];
+  const m: number[] = [];
+
+  for (let i = 0; i < n - 1; i += 1) {
+    const deltaX = points[i + 1].x - points[i].x;
+    const deltaY = points[i + 1].y - points[i].y;
+    dx.push(deltaX);
+    dy.push(deltaY);
+    m.push(deltaX !== 0 ? deltaY / deltaX : 0);
+  }
+
+  const tangents: number[] = new Array(n).fill(0);
+  tangents[0] = m[0];
+  tangents[n - 1] = m[n - 2];
+
+  for (let i = 1; i < n - 1; i += 1) {
+    if (m[i - 1] * m[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      tangents[i] = (m[i - 1] + m[i]) / 2;
+    }
+  }
+
+  for (let i = 0; i < n - 1; i += 1) {
+    if (Math.abs(m[i]) < 1e-9) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+    } else {
+      const a = tangents[i] / m[i];
+      const b = tangents[i + 1] / m[i];
+      const h = Math.hypot(a, b);
+      if (h > 3) {
+        const t = 3 / h;
+        tangents[i] = t * a * m[i];
+        tangents[i + 1] = t * b * m[i];
+      }
+    }
+  }
+
+  let d = `M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`;
+  for (let i = 0; i < n - 1; i += 1) {
+    const step = dx[i] / 3;
+    const cp1x = points[i].x + step;
+    const cp1y = points[i].y + tangents[i] * step;
+    const cp2x = points[i + 1].x - step;
+    const cp2y = points[i + 1].y - tangents[i + 1] * step;
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${points[i + 1].x.toFixed(2)} ${points[i + 1].y.toFixed(2)}`;
+  }
+
+  return d;
+}
+
+export interface DailyHabitStats {
+  scheduled: number;
+  completed: number;
+  percentage: number;
+  isPaused?: boolean;
+}
+
+export interface WeeklyHabitSummary {
+  scheduled: number;
+  completed: number;
+  percentage: number;
+  pausedDaysCount: number;
+}
+
+/**
+ * Checks whether a local YYYY-MM-DD date key is paused either historically
+ * or via an active open-ended pause window (`pausedSince`).
+ */
+export function isHabitDatePaused(
+  dateKey: string,
+  pausedDates?: Set<string> | string[],
+  pausedSince?: string | null
+): boolean {
+  if (pausedSince && dateKey >= pausedSince) return true;
+  if (!pausedDates) return false;
+  return Array.isArray(pausedDates)
+    ? pausedDates.includes(dateKey)
+    : pausedDates.has(dateKey);
+}
+
+export type HabitScheduleOverridesMap = Record<string, boolean>;
+
+export function getHabitScheduleOverrideKey(habitId: string, dateKey: string): string {
+  return `${habitId}|${dateKey}`;
+}
+
+/**
+ * Checks whether a habit is scheduled on a specific local date, preferring any
+ * explicit per-date override over the habit's default repeating weekday pattern.
+ */
+export function isHabitScheduledOnDate(
+  habit: HabitItem,
+  date: Date,
+  scheduleOverrides?: HabitScheduleOverridesMap
+): boolean {
+  const dateKey = toLocalDateKey(date);
+  const override = scheduleOverrides?.[getHabitScheduleOverrideKey(habit.id, dateKey)];
+  if (typeof override === 'boolean') return override;
+  return habit.days.includes(date.getDay());
+}
+
+/**
+ * Returns 4 consecutive Sun–Sat weeks (28 days) anchored on the week containing `anchorDate`.
+ */
+export function getFourWeekDates(anchorDate: Date): Date[][] {
+  const start = new Date(anchorDate);
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - start.getDay());
+
+  return Array.from({ length: 4 }, (_, weekIdx) =>
+    Array.from({ length: 7 }, (_, dayIdx) => {
+      const dt = new Date(start);
+      dt.setDate(start.getDate() + weekIdx * 7 + dayIdx);
+      return dt;
+    })
+  );
+}
+
+/**
+ * Calculates scheduled vs completed habit counts for a single local date key.
+ * Paused days return zero scheduled items with `isPaused: true` so they do not count.
+ */
+export function computeDailyHabitProgress(
+  date: Date,
+  habits: HabitItem[],
+  logs: HabitLogsMap,
+  pausedDates?: Set<string> | string[],
+  pausedSince?: string | null,
+  scheduleOverrides?: HabitScheduleOverridesMap
+): DailyHabitStats {
+  const dateKey = toLocalDateKey(date);
+
+  if (isHabitDatePaused(dateKey, pausedDates, pausedSince)) {
+    return { scheduled: 0, completed: 0, percentage: 0, isPaused: true };
+  }
+
+  const completedSet = new Set(logs[dateKey] ?? []);
+
+  let scheduled = 0;
+  let completed = 0;
+
+  for (const habit of habits) {
+    if (!isHabitScheduledOnDate(habit, date, scheduleOverrides)) continue;
+    scheduled += 1;
+    if (completedSet.has(habit.id)) {
+      completed += 1;
+    }
+  }
+
+  const percentage = scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0;
+  return { scheduled, completed, percentage };
+}
+
+/**
+ * Aggregates habit completion across a week while excluding paused days off.
+ */
+export function computeWeeklyHabitProgress(
+  weekDates: Date[],
+  habits: HabitItem[],
+  logs: HabitLogsMap,
+  pausedDates?: Set<string> | string[],
+  pausedSince?: string | null,
+  scheduleOverrides?: HabitScheduleOverridesMap
+): WeeklyHabitSummary {
+  let scheduled = 0;
+  let completed = 0;
+  let pausedDaysCount = 0;
+
+  for (const dt of weekDates) {
+    const stats = computeDailyHabitProgress(
+      dt,
+      habits,
+      logs,
+      pausedDates,
+      pausedSince,
+      scheduleOverrides
+    );
+    if (stats.isPaused) {
+      pausedDaysCount += 1;
+      continue;
+    }
+    scheduled += stats.scheduled;
+    completed += stats.completed;
+  }
+
+  const percentage = scheduled > 0 ? Math.round((completed / scheduled) * 100) : 0;
+  return { scheduled, completed, percentage, pausedDaysCount };
+}
+
+export interface MindsetWeekdayAverage {
+  weekday: number; // 0 = Sun ... 6 = Sat
+  label: string;
+  count: number;
+  energy: number | null;
+  focus: number | null;
+  motivation: number | null;
+}
+
+export interface MindsetWeekdayPercentage {
+  weekday: number; // 0 = Sun ... 6 = Sat
+  label: string;
+  fullLabel: string;
+  count: number;
+  percentage: number | null;
+}
+
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const WEEKDAY_FULL_LABELS = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+] as const;
+
+/**
+ * Calculates all-time average Energy, Focus, and Motivation scores for each day
+ * of the week so recurring energy/focus patterns stand out.
+ */
+export function computeMindsetWeekdayAverages(
+  logs: Array<{ date: string; energy: number; focus: number; motivation: number }>
+): MindsetWeekdayAverage[] {
+  const buckets = Array.from({ length: 7 }, () => ({
+    count: 0,
+    energy: 0,
+    focus: 0,
+    motivation: 0,
+  }));
+
+  for (const entry of logs) {
+    const dt = new Date(`${entry.date}T12:00:00`);
+    if (Number.isNaN(dt.getTime())) continue;
+    const wd = dt.getDay();
+    buckets[wd].count += 1;
+    buckets[wd].energy += entry.energy;
+    buckets[wd].focus += entry.focus;
+    buckets[wd].motivation += entry.motivation;
+  }
+
+  return buckets.map((b, weekday) => ({
+    weekday,
+    label: WEEKDAY_LABELS[weekday],
+    count: b.count,
+    energy: b.count > 0 ? Math.round((b.energy / b.count) * 10) / 10 : null,
+    focus: b.count > 0 ? Math.round((b.focus / b.count) * 10) / 10 : null,
+    motivation: b.count > 0 ? Math.round((b.motivation / b.count) * 10) / 10 : null,
+  }));
+}
+
+/**
+ * Calculates a single simple overall average percentage per weekday (Sun–Sat)
+ * from all logged mindset check-ins (where 10/10 across all three = 100%).
+ */
+export function computeMindsetWeekdayPercentages(
+  logs: Array<{ date: string; energy: number; focus: number; motivation: number }>
+): MindsetWeekdayPercentage[] {
+  const buckets = Array.from({ length: 7 }, () => ({
+    count: 0,
+    totalPct: 0,
+  }));
+
+  for (const entry of logs) {
+    const dt = new Date(`${entry.date}T12:00:00`);
+    if (Number.isNaN(dt.getTime())) continue;
+    const wd = dt.getDay();
+    const entryPct = ((entry.energy + entry.focus + entry.motivation) / 30) * 100;
+    buckets[wd].count += 1;
+    buckets[wd].totalPct += entryPct;
+  }
+
+  return buckets.map((b, weekday) => ({
+    weekday,
+    label: WEEKDAY_LABELS[weekday],
+    fullLabel: WEEKDAY_FULL_LABELS[weekday],
+    count: b.count,
+    percentage: b.count > 0 ? Math.round(b.totalPct / b.count) : null,
+  }));
+}
+
+const ACADEMIC_TYPE_PREFIX_RE =
+  /^(?:Study|Work|Submit|Submission|Assignment|Exam\s+Prep|Test|Exam)\s*[·:\-–—]\s*/i;
+
+const GENERIC_COURSE_CODE_PREFIX_RE =
+  /^[A-Z]{2,6}\s*-?\s*\d{1,4}[A-Z]?\s*:\s*/;
+
+const UPPERCASE_SUBJECT_PREFIX_RE =
+  /^([A-Z][A-Z0-9&/'\s\-]{2,48}):\s+/;
+
+const NON_SUBJECT_UPPER_PREFIXES = new Set([
+  'PREP',
+  'NOTE',
+  'NOTES',
+  'TODO',
+  'TO-DO',
+  'STEP',
+  'PART',
+  'READ',
+  'WATCH',
+  'REVIEW',
+  'LAB',
+  'HW',
+  'QUIZ',
+  'EXAM',
+  'TEST',
+  'DUE',
+  'FIX',
+  'DRAFT',
+]);
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Removes redundant type prefixes ("Work · ", "Study · ") and optional leading
+ * subject labels ("MATHEMATICS 2: ", "CS 301: ") so the assignment or task name
+ * is always the headline.
+ */
+export function stripAcademicTitlePrefix(
+  rawTitle: string,
+  subjectHint?: { code?: string; name?: string } | null,
+  options?: { stripSubject?: boolean }
+): string {
+  const original = (rawTitle ?? '').trim();
+  if (!original) return '';
+
+  let cleaned = original.replace(ACADEMIC_TYPE_PREFIX_RE, '').trim();
+
+  if (options?.stripSubject) {
+    const candidates = [subjectHint?.code, subjectHint?.name]
+      .map((s) => s?.trim())
+      .filter((s): s is string => Boolean(s));
+
+    let strippedSubject = false;
+    for (const candidate of candidates) {
+      const flexibleCandidate = candidate
+        .split(/\s+/)
+        .map(escapeRegExp)
+        .join('\\s+');
+      const flexRe = new RegExp(`^${flexibleCandidate}\\s*[:·\\-–—]\\s*`, 'i');
+      if (flexRe.test(cleaned)) {
+        cleaned = cleaned.replace(flexRe, '').trim();
+        strippedSubject = true;
+        break;
+      }
+    }
+
+    if (!strippedSubject && GENERIC_COURSE_CODE_PREFIX_RE.test(cleaned)) {
+      cleaned = cleaned.replace(GENERIC_COURSE_CODE_PREFIX_RE, '').trim();
+      strippedSubject = true;
+    }
+
+    if (!strippedSubject) {
+      const upperMatch = cleaned.match(UPPERCASE_SUBJECT_PREFIX_RE);
+      if (upperMatch) {
+        const prefix = upperMatch[1].trim();
+        const firstWord = prefix.split(/\s+/)[0];
+        if (
+          prefix === prefix.toUpperCase() &&
+          prefix.length >= 4 &&
+          !NON_SUBJECT_UPPER_PREFIXES.has(firstWord)
+        ) {
+          cleaned = cleaned.slice(upperMatch[0].length).trim();
+        }
+      }
+    }
+  }
+
+  return cleaned || original;
+}
+
+const AUTO_MODULE_SUMMARY_LINE_RE =
+  /^\s*Module\s+[^\n]*\(\s*[\d.]+\s*EC\s*\)[^\n]*$/i;
+
+const AUTO_SUBJECT_EC_LINE_RE =
+  /^\s*[A-Za-z0-9][A-Za-z0-9&/'\s\-]{1,48}\(\s*[\d.]+\s*EC\s*\)\s*$/i;
+
+/**
+ * Strips auto-generated EC metadata lines (e.g.
+ * "Module 2: Smart Environments (15 EC) · MATHEMATICS 2 (2.5 EC)")
+ * while preserving genuine user notes and assignment descriptions.
+ */
+export function stripAutoModuleSummary(description?: string): string | undefined {
+  if (!description) return undefined;
+  const kept = description
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      if (AUTO_MODULE_SUMMARY_LINE_RE.test(trimmed)) return false;
+      if (AUTO_SUBJECT_EC_LINE_RE.test(trimmed)) return false;
+      return true;
+    });
+  const result = kept.join('\n').trim();
+  return result || undefined;
+}
