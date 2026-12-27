@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BookOpen,
@@ -59,9 +59,89 @@ interface CalendarOverviewProps {
 
 const START_HOUR = 6;
 const END_HOUR = 24;
+const GRID_START_MIN = START_HOUR * 60;
+const GRID_END_MIN = END_HOUR * 60;
+const SNAP_MINUTES = 15;
 const COMPACT_HOUR_HEIGHT_PX = 32;
 const EXPANDED_HOUR_HEIGHT_PX = 58;
 const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i);
+
+interface DragSelectionState {
+  dateKey: string;
+  anchorMin: number;
+  currentMin: number;
+  moved: boolean;
+}
+
+function clampGridMinutes(min: number): number {
+  return Math.max(GRID_START_MIN, Math.min(GRID_END_MIN, min));
+}
+
+function minutesFromClientY(
+  clientY: number,
+  rect: DOMRect,
+  mode: 'floor' | 'round'
+): number {
+  const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(rect.height, 1)));
+  const raw = GRID_START_MIN + ratio * (GRID_END_MIN - GRID_START_MIN);
+  const snapped =
+    mode === 'floor'
+      ? Math.floor(raw / SNAP_MINUTES) * SNAP_MINUTES
+      : Math.round(raw / SNAP_MINUTES) * SNAP_MINUTES;
+  if (mode === 'floor') {
+    return Math.max(GRID_START_MIN, Math.min(GRID_END_MIN - SNAP_MINUTES, snapped));
+  }
+  return clampGridMinutes(snapped);
+}
+
+function getNormalizedDragRange(sel: DragSelectionState): {
+  startMin: number;
+  endMin: number;
+} {
+  if (sel.currentMin >= sel.anchorMin) {
+    const startMin = Math.min(sel.anchorMin, GRID_END_MIN - SNAP_MINUTES);
+    const endMin = clampGridMinutes(Math.max(startMin + SNAP_MINUTES, sel.currentMin));
+    return { startMin, endMin };
+  }
+  const startMin = clampGridMinutes(sel.currentMin);
+  const endMin = clampGridMinutes(Math.max(startMin + SNAP_MINUTES, sel.anchorMin));
+  return { startMin, endMin };
+}
+
+function minutesToHHMM(totalMin: number): string {
+  const clamped = Math.max(0, Math.min(1439, Math.round(totalMin)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function formatMinutes12h(totalMin: number): string {
+  const normalized = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const m = normalized % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 || 12;
+  return m === 0 ? `${h12} ${suffix}` : `${h12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+function formatDragRangeLabel(startMin: number, endMin: number): string {
+  const startH24 = Math.floor((startMin % 1440) / 60);
+  const endH24 = Math.floor((endMin % 1440) / 60);
+  const samePeriod = startH24 >= 12 === (endH24 >= 12) && endMin < 1440;
+  const startStr = formatMinutes12h(startMin);
+  const endStr = endMin >= 1440 ? '12 AM' : formatMinutes12h(endMin);
+  return samePeriod
+    ? `${startStr.replace(/\s?(AM|PM)$/, '')} – ${endStr}`
+    : `${startStr} – ${endStr}`;
+}
+
+function formatDragDuration(durationMin: number): string {
+  const hrs = Math.floor(durationMin / 60);
+  const mins = durationMin % 60;
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0) return `${hrs}h`;
+  return `${mins}m`;
+}
 
 const CALM_EVENT_PALETTE: Record<
   string,
@@ -472,10 +552,108 @@ export function CalendarOverview({
     rect: DOMRect;
   } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [dragSelection, setDragSelection] = useState<DragSelectionState | null>(null);
+  const dragContextRef = useRef<{
+    dateKey: string;
+    anchorMin: number;
+    currentMin: number;
+    startClientY: number;
+    moved: boolean;
+    colEl: HTMLElement;
+  } | null>(null);
+  const suppressSlotClickRef = useRef(false);
+  const onOpenNewEventRef = useRef(onOpenNewEvent);
+  onOpenNewEventRef.current = onOpenNewEvent;
 
-  const clearHoverPreview = () => {
+  const clearHoverPreview = useCallback(() => {
     setHoveredPreview(null);
-  };
+  }, []);
+
+  const cancelDragSelection = useCallback(() => {
+    dragContextRef.current = null;
+    setDragSelection(null);
+  }, []);
+
+  useEffect(() => {
+    if (!dragSelection) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const ctx = dragContextRef.current;
+      if (!ctx) return;
+      const moved = ctx.moved || Math.abs(e.clientY - ctx.startClientY) >= 5;
+      const nextMin = minutesFromClientY(
+        e.clientY,
+        ctx.colEl.getBoundingClientRect(),
+        'round'
+      );
+      if (moved === ctx.moved && nextMin === ctx.currentMin) return;
+      ctx.moved = moved;
+      ctx.currentMin = nextMin;
+      setDragSelection({
+        dateKey: ctx.dateKey,
+        anchorMin: ctx.anchorMin,
+        currentMin: nextMin,
+        moved,
+      });
+    };
+
+    const handlePointerUp = () => {
+      const ctx = dragContextRef.current;
+      dragContextRef.current = null;
+      setDragSelection(null);
+      if (!ctx) return;
+
+      suppressSlotClickRef.current = true;
+      window.setTimeout(() => {
+        suppressSlotClickRef.current = false;
+      }, 250);
+
+      if (ctx.moved) {
+        const { startMin, endMin } = getNormalizedDragRange({
+          dateKey: ctx.dateKey,
+          anchorMin: ctx.anchorMin,
+          currentMin: ctx.currentMin,
+          moved: true,
+        });
+        onOpenNewEventRef.current({
+          date: ctx.dateKey,
+          startTime: minutesToHHMM(startMin),
+          endTime: minutesToHHMM(endMin),
+        });
+      } else {
+        const startMin = Math.min(
+          Math.floor(ctx.anchorMin / 30) * 30,
+          GRID_END_MIN - 60
+        );
+        const endMin = Math.min(GRID_END_MIN, startMin + 60);
+        onOpenNewEventRef.current({
+          date: ctx.dateKey,
+          startTime: minutesToHHMM(startMin),
+          endTime: minutesToHHMM(endMin),
+        });
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        cancelDragSelection();
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', cancelDragSelection);
+    window.addEventListener('blur', cancelDragSelection);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', cancelDragSelection);
+      window.removeEventListener('blur', cancelDragSelection);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [Boolean(dragSelection), cancelDragSelection]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const showHoverPreview = (
     event: CalendarEventItem,
@@ -601,12 +779,43 @@ export function CalendarOverview({
   };
 
   const handleSlotClick = (dateKey: string, hour24: number) => {
+    if (suppressSlotClickRef.current) return;
     const startTime = `${String(hour24).padStart(2, '0')}:00`;
     const endCalc = addMinutesToTimeString(dateKey, startTime, 60);
     onOpenNewEvent({
       date: dateKey,
       startTime,
       endTime: endCalc.time,
+    });
+  };
+
+  const handleColumnPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    dateKey: string
+  ) => {
+    if (e.button !== 0) return;
+    // Let touch scrolling work naturally on phones; mouse/pen drag immediately
+    if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+    e.preventDefault();
+    clearHoverPreview();
+    const anchorMin = minutesFromClientY(
+      e.clientY,
+      e.currentTarget.getBoundingClientRect(),
+      'floor'
+    );
+    dragContextRef.current = {
+      dateKey,
+      anchorMin,
+      currentMin: anchorMin + SNAP_MINUTES,
+      startClientY: e.clientY,
+      moved: false,
+      colEl: e.currentTarget,
+    };
+    setDragSelection({
+      dateKey,
+      anchorMin,
+      currentMin: anchorMin + SNAP_MINUTES,
+      moved: false,
     });
   };
 
@@ -861,7 +1070,7 @@ export function CalendarOverview({
 
             {/* Hourly Grid (6 AM – 11:59 PM) */}
             <div
-              className="grid relative"
+              className={`grid relative ${dragSelection ? 'select-none cursor-ns-resize' : ''}`}
               style={{
                 gridTemplateColumns: `56px repeat(${visibleDays.length}, minmax(0, 1fr))`,
                 height: `${HOURS.length * hourHeightPx}px`,
@@ -900,6 +1109,8 @@ export function CalendarOverview({
                     return (
                   <div
                     key={key}
+                    data-testid={`calendar-day-col-${key}`}
+                    onPointerDown={(e) => handleColumnPointerDown(e, key)}
                     className={`relative min-w-0 border-r last:border-r-0 border-[#EAEAE8] dark:border-[#232734] transition-colors ${
                       isToday
                         ? 'bg-[#3F5E78]/[0.025] dark:bg-[#6B8EAE]/[0.04]'
@@ -916,6 +1127,45 @@ export function CalendarOverview({
                         className="block w-full border-b last:border-b-0 border-[#F2F2EF] dark:border-[#1B1F2A] hover:bg-[#F4F4F3]/70 dark:hover:bg-[#1B1F2A]/50 transition-colors cursor-pointer"
                       />
                     ))}
+
+                    {dragSelection?.dateKey === key &&
+                      dragSelection.moved &&
+                      (() => {
+                        const { startMin, endMin } = getNormalizedDragRange(dragSelection);
+                        const totalMin = GRID_END_MIN - GRID_START_MIN;
+                        const topPct = ((startMin - GRID_START_MIN) / totalMin) * 100;
+                        const heightPct = ((endMin - startMin) / totalMin) * 100;
+                        const durationMin = endMin - startMin;
+                        const approxHeight =
+                          (heightPct / 100) * (HOURS.length * hourHeightPx);
+                        const showSubtitle = approxHeight >= 34;
+                        return (
+                          <div
+                            data-testid="calendar-drag-preview"
+                            aria-hidden="true"
+                            style={{
+                              top: `calc(${topPct}% + 1px)`,
+                              height: `calc(${heightPct}% - 2px)`,
+                              minHeight: '18px',
+                              left: '2px',
+                              right: '2px',
+                            }}
+                            className="absolute z-30 pointer-events-none px-1.5 py-0.5 rounded-[5px] border border-l-[3px] border-[#3F5E78] dark:border-[#8FB4D4] bg-[#3F5E78]/18 dark:bg-[#6B8EAE]/25 text-[#1E3A52] dark:text-[#E6F0F8] shadow-sm overflow-hidden flex flex-col justify-start"
+                          >
+                            <span className="text-[10.5px] font-semibold leading-tight truncate">
+                              {showSubtitle
+                                ? 'New block'
+                                : formatDragRangeLabel(startMin, endMin)}
+                            </span>
+                            {showSubtitle && (
+                              <span className="text-[9.5px] font-mono tabular-nums opacity-90 truncate leading-tight">
+                                {formatDragRangeLabel(startMin, endMin)} ·{' '}
+                                {formatDragDuration(durationMin)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                     {isToday && showNowLine && (
                       <div
@@ -965,6 +1215,7 @@ export function CalendarOverview({
                           tabIndex={0}
                           data-testid={`calendar-event-${ev.id}`}
                           aria-label={`${evDisplay.displayTitle}, ${fullTimeLabel}`}
+                          onPointerDown={(e) => e.stopPropagation()}
                           onClick={() => {
                             clearHoverPreview();
                             setSelectedEvent(ev);
