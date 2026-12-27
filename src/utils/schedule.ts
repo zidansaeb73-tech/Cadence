@@ -468,7 +468,7 @@ export function getModuleConnectedEcs(mod: AcademicModule): number {
 }
 
 const EXAM_NON_EXAM_GUARD_RE =
-  /\b(exam\s+(?:prep|preparation|review|q\s*&\s*a|qa|info|information|briefing|discussion|feedback|walkthrough)|(?:prep|preparation|study|studying|review|practice|mock|trial|sample)\s+(?:for\s+)?(?:the\s+|a\s+|an\s+)?(?:midterm|exam|test|quiz|tentamen|herkansing|resit|retake|final)|no\s+exam|user\s+test(?:ing)?|unit\s+test(?:ing)?|play\s*test(?:ing)?|a\/b\s+test(?:ing)?|usability\s+test(?:ing)?|stress\s+test(?:ing)?|prototype\s+test(?:ing)?|field\s+test(?:ing)?|beta\s+test(?:ing)?|testing\b)\b/i;
+  /\b(exam[\s,:/-]+(?:prep|preparation|review|inspection|inzage|nabespreking|q\s*&\s*a|qa|info|information|briefing|discussion|feedback|walkthrough|debrief|clinic|help|office\s*hours?)|review[\s,:/-]+(?:exam|test|midterm|final)|(?:prep|preparation|study|studying|review|practice|mock|trial|sample)\s+(?:for\s+)?(?:the\s+|a\s+|an\s+)?(?:midterm|exam|test|quiz|tentamen|hertentamen|herkansing|resit|retake|final)|no\s+exam|user\s+test(?:ing)?|unit\s+test(?:ing)?|play\s*test(?:ing)?|a\/b\s+test(?:ing)?|usability\s+test(?:ing)?|stress\s+test(?:ing)?|prototype\s+test(?:ing)?|field\s+test(?:ing)?|beta\s+test(?:ing)?|testing\b)\b/i;
 
 const EXAM_TEST_TITLE_RE =
   /\b(exam|exams|midterm|oral\s+exam|written\s+exam|resit|retake|re-sit|re-exam|reexam|tentamen|hertentamen|herkansing|toets|quiz|written\s+test|interim\s+test|partial\s+test|test)\b|\bfinal\b(?!\s+(?:upload|submission|draft|due|project|presentation|demo|pitch|prototype|report|paper|essay|lecture|tutorial|workshop|seminar|review|feedback|session|reflection|poster|exhibition|showcase|check|deliverable|version|build|video|code|meeting|class|round|week))/i;
@@ -1692,7 +1692,7 @@ const PERSONAL_WORK_TITLE_RE =
 const EXPLICIT_SELF_STUDY_RE = /\b(self[- ]?study|zelfstudie)\b/i;
 
 const STRUCTURED_ACTIVITY_LINE_RE =
-  /(?:^|\n)\s*(?:activity|event\s*type|type|soort|onderwijsvorm)\s*:\s*([^\n]+)/gi;
+  /(?:^|[\n;|•])\s*(?:activity\s*type|event\s*type|session\s*type|class\s*type|activity|type|soort|onderwijsvorm)\s*[:=]\s*([^\n;|•]+)/gi;
 
 export function isTimetableCalendarEvent(
   ev: Pick<
@@ -1704,16 +1704,81 @@ export function isTimetableCalendarEvent(
   return TIMETABLE_CALENDAR_RE.test(ev.calendarName ?? '');
 }
 
-function extractStructuredCalendarActivity(description?: string): string {
+export function extractStructuredCalendarActivity(description?: string): string {
   if (!description) return '';
+  const plain = stripHtmlToText(description);
+  if (!plain) return '';
   const values: string[] = [];
   STRUCTURED_ACTIVITY_LINE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = STRUCTURED_ACTIVITY_LINE_RE.exec(description)) !== null) {
+  while ((match = STRUCTURED_ACTIVITY_LINE_RE.exec(plain)) !== null) {
     const val = match[1]?.trim();
     if (val) values.push(val);
   }
   return values.join(' ');
+}
+
+/**
+ * Single source of truth for deciding whether a calendar event is an Exam
+ * (and whether it is a Retake), prioritizing TimeEdit's "Activity type:" field
+ * when present so "Exam Chromebook" / "Exam Written" match while "Exam review" does not.
+ */
+export function classifyCalendarEventExam(
+  ev: Pick<
+    CalendarEventItem,
+    | 'title'
+    | 'description'
+    | 'calendarName'
+    | 'isReadOnlyCalendar'
+    | 'isAllDay'
+    | 'isReminder'
+    | 'linkedTaskId'
+    | 'workType'
+  >
+): { isExam: boolean; isRetake: boolean; activityType: string } {
+  const rawTitle = ev.title.trim();
+  const activityType = extractStructuredCalendarActivity(ev.description);
+  const isTimetable = isTimetableCalendarEvent(ev);
+
+  if (activityType) {
+    if (EXAM_NON_EXAM_GUARD_RE.test(activityType)) {
+      return { isExam: false, isRetake: false, activityType };
+    }
+    if (
+      EXAM_TEST_TITLE_RE.test(activityType) ||
+      EXPLICIT_EXAM_TITLE_RE.test(activityType)
+    ) {
+      return {
+        isExam: true,
+        isRetake: RETAKE_EXAM_RE.test(activityType) || RETAKE_EXAM_RE.test(rawTitle),
+        activityType,
+      };
+    }
+    // When a timetable feed specifies a non-exam Activity type (e.g. Lecture,
+    // Tutorial, Practical, Project, Self-study), trust it over course title words.
+    if (isTimetable) {
+      return { isExam: false, isRetake: false, activityType };
+    }
+  }
+
+  if (
+    EXAM_PREP_WORK_RE.test(rawTitle) ||
+    /^exam\s*prep\b/i.test(rawTitle) ||
+    EXAM_NON_EXAM_GUARD_RE.test(rawTitle)
+  ) {
+    return { isExam: false, isRetake: false, activityType };
+  }
+
+  const isExam =
+    ev.workType === 'test' ||
+    EXPLICIT_EXAM_TITLE_RE.test(rawTitle) ||
+    (isTimetable && EXAM_TEST_TITLE_RE.test(rawTitle));
+
+  return {
+    isExam,
+    isRetake: isExam ? RETAKE_EXAM_RE.test(rawTitle) : false,
+    activityType,
+  };
 }
 
 function extractTimetableCourseKey(title: string): string | null {
@@ -1750,7 +1815,10 @@ export function getCalendarEventSymbolKind(
 
   const isLegacyWork = /^Work\s*[·:]/i.test(ev.title);
   const isLegacyStudy = /^Study\s*[·:]/i.test(ev.title);
-  const isExplicitSelfStudy = EXPLICIT_SELF_STUDY_RE.test(ev.title);
+  const activityType = extractStructuredCalendarActivity(ev.description);
+  const isExplicitSelfStudy =
+    EXPLICIT_SELF_STUDY_RE.test(ev.title) ||
+    EXPLICIT_SELF_STUDY_RE.test(activityType);
 
   // Scheduled university timetable events (e.g. TimeEdit) are Classes by default,
   // except explicit exams, submissions, and self-study sessions.
@@ -1830,10 +1898,13 @@ export function autoColorizeCalendarEvents(
       if (ev.workType) {
         workType = ev.workType;
       } else if (isTimetable) {
-        const inferred = inferWorkTypeFromText(classifyText);
-        if (inferred === 'test') {
+        const examInfo = classifyCalendarEventExam(ev);
+        if (examInfo.isExam) {
           workType = 'test';
-        } else if (EXPLICIT_SELF_STUDY_RE.test(classifyText)) {
+        } else if (
+          EXPLICIT_SELF_STUDY_RE.test(titleText) ||
+          EXPLICIT_SELF_STUDY_RE.test(examInfo.activityType)
+        ) {
           workType = 'study';
         } else {
           // Regular scheduled TimeEdit classes default to non-study solid styling
@@ -1958,26 +2029,10 @@ export function extractExamsFromCalendarEvents(
     const rawTitle = ev.title.trim();
     if (!rawTitle) continue;
 
-    const structuredActivity = extractStructuredCalendarActivity(ev.description);
-    const classifyText = structuredActivity
-      ? `${rawTitle} ${structuredActivity}`.trim()
-      : rawTitle;
-
-    if (
-      EXAM_PREP_WORK_RE.test(rawTitle) ||
-      /^exam\s*prep\b/i.test(rawTitle) ||
-      EXAM_NON_EXAM_GUARD_RE.test(classifyText)
-    ) {
-      continue;
-    }
+    const examInfo = classifyCalendarEventExam(ev);
+    if (!examInfo.isExam) continue;
 
     const isTimetable = isTimetableCalendarEvent(ev);
-    const isExam =
-      ev.workType === 'test' ||
-      EXPLICIT_EXAM_TITLE_RE.test(classifyText) ||
-      (isTimetable && EXAM_TEST_TITLE_RE.test(classifyText));
-    if (!isExam) continue;
-
     const cleanTitle = isTimetable ? stripTimetableCourseId(rawTitle) : rawTitle;
     const combinedText = `${cleanTitle} ${ev.description ?? ''}`.trim();
     const matched =
@@ -2000,7 +2055,7 @@ export function extractExamsFromCalendarEvents(
       title: cleanTitle,
       dateTime: ev.start,
       location: ev.location || undefined,
-      isRetake: RETAKE_EXAM_RE.test(classifyText),
+      isRetake: examInfo.isRetake,
       subjectId: matched?.subject.id,
       source: 'calendar',
     });
