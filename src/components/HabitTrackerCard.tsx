@@ -14,8 +14,8 @@ import type {
 } from '../types';
 import {
   computeDailyHabitProgress,
+  getHabitMonthWeekWindow,
   getHabitScheduleOverrideKey,
-  getWeekDates,
   isHabitDatePaused,
   isHabitScheduledOnDate,
   toLocalDateKey,
@@ -44,7 +44,7 @@ const DAY_2 = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
 const DAY_MINI = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
-// Calm Google Calendar–harmonized accent bands cycling across Weeks 1–4
+// Calm Google Calendar–harmonized accent bands across month Weeks 1–4 + Week 5 (days 29–31)
 const WEEK_THEMES = [
   {
     headerBg: 'bg-[#3F5E78] dark:bg-[#2C4458]',
@@ -70,11 +70,20 @@ const WEEK_THEMES = [
     boxBorder: 'border-[#A75C68] dark:border-[#C78590]',
     boxFill: 'bg-[#984F5B] border-[#984F5B] dark:bg-[#AE616E] dark:border-[#AE616E]',
   },
+  {
+    headerBg: 'bg-[#634D84] dark:bg-[#493763]',
+    dayBg: 'bg-[#715B94] dark:bg-[#564274]',
+    boxBorder: 'border-[#715B94] dark:border-[#9B86BE]',
+    boxFill: 'bg-[#634D84] border-[#634D84] dark:bg-[#7A639E] dark:border-[#7A639E]',
+  },
 ] as const;
 
 function formatCompactSpan(first: Date, last: Date): string {
   const fmt = (d: Date) =>
     d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  if (toLocalDateKey(first) === toLocalDateKey(last)) {
+    return fmt(first);
+  }
   return `${fmt(first)} – ${fmt(last)}`;
 }
 
@@ -101,18 +110,17 @@ export function HabitTrackerCard({
   const isEnabled = pausedSince === null;
   const pausedSet = useMemo(() => new Set(pausedDates), [pausedDates]);
 
-  const weekIndex = ((weekShift % 4) + 4) % 4;
-  const theme = WEEK_THEMES[weekIndex];
-  const weekNumberLabel = `Week ${weekIndex + 1}`;
+  const weekWindow = useMemo(
+    () => getHabitMonthWeekWindow(todayKey, weekShift),
+    [todayKey, weekShift]
+  );
 
-  const weekDates = useMemo(() => {
-    const anchor = new Date(`${todayKey}T12:00:00`);
-    anchor.setDate(anchor.getDate() + weekShift * 7);
-    return getWeekDates(anchor);
-  }, [todayKey, weekShift]);
+  const weekNumber = weekWindow.weekNumber;
+  const theme = WEEK_THEMES[weekNumber - 1];
+  const isCompactWeek = weekWindow.dates.length < 7;
 
   const days = useMemo(() => {
-    return weekDates.map((date) => {
+    return weekWindow.dates.map((date) => {
       const key = toLocalDateKey(date);
       const isPaused = isHabitDatePaused(key, pausedSet, pausedSince);
       const stats = computeDailyHabitProgress(
@@ -130,10 +138,12 @@ export function HabitTrackerCard({
         dayNum: date.getDate(),
         isToday: key === todayKey,
         isPaused,
+        weekNumber,
+        theme,
         stats,
       };
     });
-  }, [weekDates, habits, habitLogs, pausedSet, pausedSince, scheduleOverrides, todayKey]);
+  }, [weekWindow.dates, weekNumber, theme, habits, habitLogs, pausedSet, pausedSince, scheduleOverrides, todayKey]);
 
   const logSetsByDate = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -237,20 +247,35 @@ export function HabitTrackerCard({
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setWeekShift(0)}
-                disabled={weekShift === 0}
+              <span
                 data-testid="habits-date-range"
-                className={`text-[10.5px] font-mono tabular-nums truncate whitespace-nowrap ${
-                  weekShift !== 0
-                    ? 'text-[#3F5E78] dark:text-[#8FB4D4] hover:underline cursor-pointer'
-                    : 'text-[#71717A] dark:text-[#9CA3AF] cursor-default'
-                }`}
-                title={weekShift !== 0 ? 'Jump back to this week' : undefined}
+                className="text-[10.5px] font-mono tabular-nums truncate whitespace-nowrap text-[#71717A] dark:text-[#9CA3AF]"
               >
                 {spanLabel}
-              </button>
+              </span>
+              <div
+                aria-hidden={weekShift === 0}
+                className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                  weekShift === 0
+                    ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 pointer-events-none'
+                    : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100'
+                }`}
+              >
+                <div className="min-w-0 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setWeekShift(0)}
+                    tabIndex={weekShift === 0 ? -1 : 0}
+                    disabled={weekShift === 0}
+                    aria-label="Back to today"
+                    title="Back to today"
+                    data-testid="habits-today-btn"
+                    className="h-8 sm:h-6 px-2 text-[11px] font-medium rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
+                  >
+                    Today
+                  </button>
+                </div>
+              </div>
             </>
           ) : (
             <span
@@ -380,13 +405,22 @@ export function HabitTrackerCard({
         </form>
       )}
 
-      {/* Condensed Single-Week Matrix with Per-Date Scheduling & Percentage-Only Footer */}
+      {/* Condensed Month-Week Matrix: Full 7-day Weeks 1–4 & smaller 1–3 day Week 5 */}
       <div className="overflow-x-auto flex-1">
         <table className="w-full h-full border-collapse table-fixed">
           <colgroup>
-            <col className="w-[128px] sm:w-[152px]" />
+            <col className={isCompactWeek ? 'w-auto' : 'w-[128px] sm:w-[152px]'} />
             {days.map((day) => (
-              <col key={day.key} />
+              <col
+                key={day.key}
+                className={
+                  isCompactWeek
+                    ? days.length === 1
+                      ? 'w-[42px]'
+                      : 'w-[36px] sm:w-[38px]'
+                    : undefined
+                }
+              />
             ))}
           </colgroup>
           <thead>
@@ -398,11 +432,12 @@ export function HabitTrackerCard({
                 My Habits
               </th>
               <th
-                colSpan={7}
+                colSpan={days.length}
                 data-testid="habits-week-label"
-                className={`${theme.headerBg} text-white text-[10.5px] font-semibold py-0.5 text-center tracking-tight`}
+                title={`Week ${weekNumber}`}
+                className={`${theme.headerBg} text-white text-[10.5px] font-semibold py-0.5 text-center tracking-tight whitespace-nowrap`}
               >
-                {weekNumberLabel}
+                {days.length === 1 ? `W${weekNumber}` : `Week ${weekNumber}`}
               </th>
             </tr>
 
@@ -435,7 +470,7 @@ export function HabitTrackerCard({
             {habits.length === 0 ? (
               <tr>
                 <td
-                  colSpan={8}
+                  colSpan={days.length + 1}
                   className="px-4 py-6 text-center text-xs text-[#71717A] dark:text-[#9CA3AF]"
                 >
                   No habits yet. Click Edit to add one.
@@ -510,7 +545,7 @@ export function HabitTrackerCard({
                             <span
                               className={`w-[12.5px] h-[12.5px] rounded-[2.5px] border transition-colors ${
                                 scheduled
-                                  ? `${theme.boxBorder} border-[1.5px] bg-transparent`
+                                  ? `${day.theme.boxBorder} border-[1.5px] bg-transparent`
                                   : 'border-dashed border-[#D4D4D8] dark:border-[#2F3647]'
                               }`}
                             />
@@ -545,16 +580,16 @@ export function HabitTrackerCard({
                             <span
                               className={`relative w-[12.5px] h-[12.5px] rounded-[2.5px] border-[1.5px] inline-flex items-center justify-center transition-all duration-150 ${
                                 checked
-                                  ? `${theme.boxFill} text-white`
+                                  ? `${day.theme.boxFill} text-white`
                                   : day.isPaused
                                   ? 'border-[#C4C4CC] dark:border-[#3A4154]'
-                                  : `${theme.boxBorder} bg-transparent group-hover:scale-105`
+                                  : `${day.theme.boxBorder} bg-transparent group-hover:scale-105`
                               } ${isPop ? 'cadence-check-pop' : ''}`}
                             >
                               {isPop && (
                                 <span
                                   aria-hidden="true"
-                                  className={`cadence-check-ring pointer-events-none absolute -inset-[1px] rounded-[3px] border ${theme.boxBorder}`}
+                                  className={`cadence-check-ring pointer-events-none absolute -inset-[1px] rounded-[3px] border ${day.theme.boxBorder}`}
                                 />
                               )}
                               {checked && (

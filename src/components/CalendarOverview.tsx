@@ -40,7 +40,9 @@ import {
   isTaskAlreadyOnCalendar,
   isTaskVisibleInActiveList,
   isTimetableCalendarEvent,
+  isTodayInCalendarView,
   matchSubjectInModules,
+  parseLocalDateKey,
   resolveDraftClassification,
   stripAcademicTitlePrefix,
   stripAutoModuleSummary,
@@ -1028,6 +1030,11 @@ export function CalendarOverview({
     [anchorDate, viewMode]
   );
 
+  const isViewingToday = useMemo(
+    () => isTodayInCalendarView(anchorDate, viewMode, todayKey),
+    [anchorDate, viewMode, todayKey]
+  );
+
   const shiftAnchor = (direction: -1 | 1) => {
     const next = new Date(anchorDate);
     const deltaDays = viewMode === 'day' ? direction : direction * 7;
@@ -1035,6 +1042,16 @@ export function CalendarOverview({
     setAnchorDate(next);
     if (isConnected) {
       onRangeChange(getRangeForCalendarView(next, viewMode));
+    }
+  };
+
+  const goToToday = () => {
+    const nextToday = parseLocalDateKey(todayKey);
+    clearHoverPreview();
+    setSelectedEvent(null);
+    setAnchorDate(nextToday);
+    if (isConnected) {
+      onRangeChange(getRangeForCalendarView(nextToday, viewMode));
     }
   };
 
@@ -1245,35 +1262,61 @@ export function CalendarOverview({
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
-          <div
-            role="tablist"
-            aria-label="Calendar view mode"
-            className="inline-flex items-center gap-0.5 p-0.5 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded-lg shrink-0"
-          >
-            {(
-              [
-                { id: 'week', label: 'Week' },
-                { id: 'day', label: 'Day' },
-              ] as const
-            ).map((tab) => {
-              const active = viewMode === tab.id;
-              return (
+          <div className="flex items-center shrink-0">
+            <div
+              aria-hidden={isViewingToday}
+              className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform,margin] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                isViewingToday
+                  ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 mr-0 pointer-events-none'
+                  : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100 mr-1.5'
+              }`}
+            >
+              <div className="min-w-0 overflow-hidden">
                 <button
-                  key={tab.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleChangeView(tab.id)}
-                  className={`px-3 py-1.5 sm:px-2.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-white dark:bg-[#252A37] text-[#18181B] dark:text-[#F4F4F5] shadow-2xs'
-                      : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
-                  }`}
+                  onClick={goToToday}
+                  tabIndex={isViewingToday ? -1 : 0}
+                  disabled={isViewingToday}
+                  aria-label="Back to today"
+                  title="Back to today"
+                  data-testid="calendar-today-btn"
+                  className="h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
                 >
-                  {tab.label}
+                  Today
                 </button>
-              );
-            })}
+              </div>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Calendar view mode"
+              className="inline-flex items-center gap-0.5 p-0.5 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded-lg shrink-0"
+            >
+              {(
+                [
+                  { id: 'week', label: 'Week' },
+                  { id: 'day', label: 'Day' },
+                ] as const
+              ).map((tab) => {
+                const active = viewMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleChangeView(tab.id)}
+                    className={`px-3 py-1.5 sm:px-2.5 sm:py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-[#252A37] text-[#18181B] dark:text-[#F4F4F5] shadow-2xs'
+                        : 'text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">

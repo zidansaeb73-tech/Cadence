@@ -2264,3 +2264,153 @@ test('Real UT TimeEdit plain-line descriptions match exact module subject colors
     ]
   );
 });
+
+test('isTodayInCalendarView and parseLocalDateKey detect when user navigates ahead or back', async () => {
+  const { isTodayInCalendarView, parseLocalDateKey, toLocalDateKey } = await import('./schedule');
+
+  const todayKey = '2026-12-27';
+  const todayAnchor = parseLocalDateKey(todayKey);
+  assert.equal(toLocalDateKey(todayAnchor), todayKey);
+
+  // Same week (Dec 27 - Jan 2) -> week mode includes today; same day -> day mode includes today
+  assert.equal(isTodayInCalendarView(todayAnchor, 'week', todayKey), true);
+  assert.equal(isTodayInCalendarView(todayAnchor, 'day', todayKey), true);
+
+  // Looking ahead 1 day (Dec 28 is still in Dec 27-Jan 2 week, but not Dec 27 in Day mode)
+  const tomorrow = parseLocalDateKey('2026-12-28');
+  assert.equal(isTodayInCalendarView(tomorrow, 'week', todayKey), true);
+  assert.equal(isTodayInCalendarView(tomorrow, 'day', todayKey), false);
+
+  // Looking ahead 1 week (Jan 3 - Jan 9) -> false in both Week and Day modes
+  const nextWeek = parseLocalDateKey('2027-01-03');
+  assert.equal(isTodayInCalendarView(nextWeek, 'week', todayKey), false);
+  assert.equal(isTodayInCalendarView(nextWeek, 'day', todayKey), false);
+});
+
+test('getHabitMonthWeekNumber and getHabitWeekSegments align Weeks 1-5 to real calendar months and leap years', async () => {
+  const { getHabitMonthWeekNumber, getHabitWeekSegments, getWeekDates, parseLocalDateKey } =
+    await import('./schedule');
+
+  // Dec 27, 2026 - Jan 2, 2027: Dec 27-28 (Week 4), Dec 29-31 (Week 5), Jan 1-2 (Week 1)
+  const decBridge = getWeekDates(parseLocalDateKey('2026-12-27'));
+  assert.deepEqual(
+    getHabitWeekSegments(decBridge).map((s) => ({ week: s.weekNumber, span: s.colSpan })),
+    [
+      { week: 4, span: 2 },
+      { week: 5, span: 3 },
+      { week: 1, span: 2 },
+    ]
+  );
+
+  // Non-leap Feb 2027 (28 days): no Week 5 — Feb 28 (Week 4) goes straight to Mar 1 (Week 1)
+  const nonLeapFebBridge = getWeekDates(parseLocalDateKey('2027-02-28'));
+  assert.deepEqual(
+    getHabitWeekSegments(nonLeapFebBridge).map((s) => ({ week: s.weekNumber, span: s.colSpan })),
+    [
+      { week: 4, span: 1 },
+      { week: 1, span: 6 },
+    ]
+  );
+
+  // Leap Feb 2028 (29 days): Feb 27-28 (Week 4), Feb 29 (Week 5), Mar 1-4 (Week 1)
+  const leapFebBridge = getWeekDates(parseLocalDateKey('2028-02-27'));
+  assert.equal(getHabitMonthWeekNumber(parseLocalDateKey('2028-02-29')), 5);
+  assert.deepEqual(
+    getHabitWeekSegments(leapFebBridge).map((s) => ({ week: s.weekNumber, span: s.colSpan })),
+    [
+      { week: 4, span: 2 },
+      { week: 5, span: 1 },
+      { week: 1, span: 4 },
+    ]
+  );
+});
+
+test('getHabitMonthWeekWindow stretches Weeks 1-4 to 7 days and sizes Week 5 (29-31) cleanly across months and leap years', async () => {
+  const { getHabitMonthWeekWindow } = await import('./schedule');
+
+  // Dec 27, 2026: Week 4 spans Dec 22-28 (7 days)
+  const decW4 = getHabitMonthWeekWindow('2026-12-27', 0);
+  assert.equal(decW4.year, 2026);
+  assert.equal(decW4.monthIndex, 11);
+  assert.equal(decW4.weekNumber, 4);
+  assert.deepEqual(
+    decW4.dates.map((d) => toLocalDateKey(d)),
+    [
+      '2026-12-22',
+      '2026-12-23',
+      '2026-12-24',
+      '2026-12-25',
+      '2026-12-26',
+      '2026-12-27',
+      '2026-12-28',
+    ]
+  );
+
+  // +1 -> Dec Week 5: Dec 29-31 (3 days)
+  const decW5 = getHabitMonthWeekWindow('2026-12-27', 1);
+  assert.equal(decW5.weekNumber, 5);
+  assert.deepEqual(
+    decW5.dates.map((d) => toLocalDateKey(d)),
+    ['2026-12-29', '2026-12-30', '2026-12-31']
+  );
+
+  // +2 -> Jan 2027 Week 1: Jan 1-7 (7 days)
+  const janW1 = getHabitMonthWeekWindow('2026-12-27', 2);
+  assert.equal(janW1.year, 2027);
+  assert.equal(janW1.monthIndex, 0);
+  assert.equal(janW1.weekNumber, 1);
+  assert.deepEqual(
+    janW1.dates.map((d) => toLocalDateKey(d)),
+    [
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+      '2027-01-04',
+      '2027-01-05',
+      '2027-01-06',
+      '2027-01-07',
+    ]
+  );
+
+  // Non-leap Feb 2027 (28 days): Week 4 (Feb 22-28) jumps directly to Mar Week 1 (no Week 5)
+  const nonLeapFebW4 = getHabitMonthWeekWindow('2027-02-25', 0);
+  assert.equal(nonLeapFebW4.weekNumber, 4);
+  assert.equal(nonLeapFebW4.dates.length, 7);
+  const marW1FromFeb = getHabitMonthWeekWindow('2027-02-25', 1);
+  assert.equal(marW1FromFeb.monthIndex, 2);
+  assert.equal(marW1FromFeb.weekNumber, 1);
+  assert.equal(toLocalDateKey(marW1FromFeb.dates[0]), '2027-03-01');
+  assert.equal(toLocalDateKey(marW1FromFeb.dates[6]), '2027-03-07');
+  // Stepping backward from Mar 1-7 returns directly to non-leap Feb Week 4
+  const backToFebW4 = getHabitMonthWeekWindow('2027-03-03', -1);
+  assert.equal(backToFebW4.monthIndex, 1);
+  assert.equal(backToFebW4.weekNumber, 4);
+  assert.equal(toLocalDateKey(backToFebW4.dates[6]), '2027-02-28');
+
+  // Leap Feb 2028 (29 days): includes 1-day Week 5 on Feb 29
+  const leapFebW5 = getHabitMonthWeekWindow('2028-02-25', 1);
+  assert.equal(leapFebW5.year, 2028);
+  assert.equal(leapFebW5.monthIndex, 1);
+  assert.equal(leapFebW5.weekNumber, 5);
+  assert.deepEqual(
+    leapFebW5.dates.map((d) => toLocalDateKey(d)),
+    ['2028-02-29']
+  );
+  const leapMarW1 = getHabitMonthWeekWindow('2028-02-25', 2);
+  assert.equal(leapMarW1.monthIndex, 2);
+  assert.equal(leapMarW1.weekNumber, 1);
+
+  // Backward across Nov 2026 (30 days): Dec Week 1 -> Nov Week 5 (Nov 29-30) -> Nov Week 4 (Nov 22-28)
+  const novW5 = getHabitMonthWeekWindow('2026-12-03', -1);
+  assert.equal(novW5.monthIndex, 10);
+  assert.equal(novW5.weekNumber, 5);
+  assert.deepEqual(
+    novW5.dates.map((d) => toLocalDateKey(d)),
+    ['2026-11-29', '2026-11-30']
+  );
+  const novW4 = getHabitMonthWeekWindow('2026-12-03', -2);
+  assert.equal(novW4.monthIndex, 10);
+  assert.equal(novW4.weekNumber, 4);
+  assert.equal(novW4.dates.length, 7);
+});
+

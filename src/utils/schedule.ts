@@ -348,6 +348,142 @@ export function getRangeForCalendarView(
   return { timeMin: start.toISOString(), timeMax: end.toISOString() };
 }
 
+export function parseLocalDateKey(dateKey: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return new Date();
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const parsed = new Date(y, m - 1, d, 12, 0, 0);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+export function isTodayInCalendarView(
+  anchorDate: Date,
+  mode: 'day' | 'week',
+  todayKey: string
+): boolean {
+  if (mode === 'day') {
+    return toLocalDateKey(anchorDate) === todayKey;
+  }
+  return getWeekDates(anchorDate).some((day) => toLocalDateKey(day) === todayKey);
+}
+
+/**
+ * Maps a real calendar date to its month week number (1..5):
+ * Days 1-7 = Week 1, 8-14 = Week 2, 15-21 = Week 3, 22-28 = Week 4,
+ * and days past day 28 (29-31, or 0 days in non-leap Feb, 1 in leap Feb) = Week 5.
+ * Keeps habit cycles locked to exact calendar months and leap years (~4.34524 weeks/month).
+ */
+export function getHabitMonthWeekNumber(date: Date): 1 | 2 | 3 | 4 | 5 {
+  const dayOfMonth = date.getDate();
+  if (dayOfMonth <= 7) return 1;
+  if (dayOfMonth <= 14) return 2;
+  if (dayOfMonth <= 21) return 3;
+  if (dayOfMonth <= 28) return 4;
+  return 5;
+}
+
+export interface HabitWeekHeaderSegment {
+  key: string;
+  monthIndex: number;
+  weekNumber: 1 | 2 | 3 | 4 | 5;
+  colSpan: number;
+}
+
+export function getHabitWeekSegments(dates: Date[]): HabitWeekHeaderSegment[] {
+  const segments: HabitWeekHeaderSegment[] = [];
+  for (const date of dates) {
+    const monthIndex = date.getMonth();
+    const weekNumber = getHabitMonthWeekNumber(date);
+    const last = segments[segments.length - 1];
+    if (last && last.monthIndex === monthIndex && last.weekNumber === weekNumber) {
+      last.colSpan += 1;
+    } else {
+      segments.push({
+        key: `${date.getFullYear()}-${monthIndex + 1}-w${weekNumber}-${segments.length}`,
+        monthIndex,
+        weekNumber,
+        colSpan: 1,
+      });
+    }
+  }
+  return segments;
+}
+
+export function getDaysInMonth(year: number, monthIndex: number): number {
+  return new Date(year, monthIndex + 1, 0).getDate();
+}
+
+export interface HabitMonthWeekWindow {
+  year: number;
+  monthIndex: number;
+  weekNumber: 1 | 2 | 3 | 4 | 5;
+  dates: Date[];
+}
+
+/**
+ * Returns the exact month-week window for a habit tracker offset from todayKey:
+ * Weeks 1-4 always span 7 days (1-7, 8-14, 15-21, 22-28), while Week 5 covers
+ * only the remaining days past week 4 (29-31, 29-30, leap Feb 29, or omitted in 28-day Feb).
+ */
+export function getHabitMonthWeekWindow(
+  todayKey: string,
+  weekShift: number
+): HabitMonthWeekWindow {
+  const anchor = parseLocalDateKey(todayKey);
+  let year = anchor.getFullYear();
+  let monthIndex = anchor.getMonth();
+  let weekNumber: 1 | 2 | 3 | 4 | 5 = getHabitMonthWeekNumber(anchor);
+
+  const monthWeeksCount = (y: number, m: number): 4 | 5 =>
+    getDaysInMonth(y, m) > 28 ? 5 : 4;
+
+  let remaining = Math.trunc(weekShift);
+  while (remaining > 0) {
+    const maxWeeks = monthWeeksCount(year, monthIndex);
+    if (weekNumber < maxWeeks) {
+      weekNumber = (weekNumber + 1) as 1 | 2 | 3 | 4 | 5;
+    } else {
+      monthIndex += 1;
+      if (monthIndex > 11) {
+        monthIndex = 0;
+        year += 1;
+      }
+      weekNumber = 1;
+    }
+    remaining -= 1;
+  }
+
+  while (remaining < 0) {
+    if (weekNumber > 1) {
+      weekNumber = (weekNumber - 1) as 1 | 2 | 3 | 4 | 5;
+    } else {
+      monthIndex -= 1;
+      if (monthIndex < 0) {
+        monthIndex = 11;
+        year -= 1;
+      }
+      weekNumber = monthWeeksCount(year, monthIndex);
+    }
+    remaining += 1;
+  }
+
+  const startDay = (weekNumber - 1) * 7 + 1;
+  const endDay = Math.min(weekNumber * 7, getDaysInMonth(year, monthIndex));
+  const dates: Date[] = [];
+  for (let d = startDay; d <= endDay; d += 1) {
+    dates.push(new Date(year, monthIndex, d, 12, 0, 0));
+  }
+
+  return {
+    year,
+    monthIndex,
+    weekNumber,
+    dates,
+  };
+}
+
 export interface PositionedCalendarEvent {
   event: CalendarEventItem;
   topPct: number;
