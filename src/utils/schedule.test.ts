@@ -1780,10 +1780,8 @@ test('TimeEdit timetable events and recurring classes map accurately to legend s
   assert.equal(getCalendarEventSymbolKind(colorized[0]), 'tutorial');
   assert.equal(getCalendarEventSymbolKind(colorized[1]), 'lecture');
   assert.equal(getCalendarEventSymbolKind(colorized[2]), 'tutorial');
-  // Lecture and Tutorial split into distinct activity colors
-  assert.equal(colorized[1].colorId, '9');
-  assert.equal(colorized[2].colorId, '2');
-  assert.notEqual(colorized[1].colorId, colorized[2].colorId);
+  // Same course keeps identical color across Lecture and Tutorial while symbols differentiate type
+  assert.equal(colorized[1].colorId, colorized[2].colorId);
   assert.notEqual(colorized[0].colorId, GENERAL_EVENT_COLOR_ID);
 
   // No keyword in title on TimeEdit feed still maps to Class (not Study)
@@ -2010,12 +2008,11 @@ test('TimeEdit "Activity type:" detects Exam Chromebook and Exam Written while e
   assert.equal(getCalendarEventSymbolKind(colorized[1]), 'exam');
   assert.equal(colorized[1].colorId, '11');
   assert.equal(getCalendarEventSymbolKind(colorized[2]), 'exam_review');
-  assert.equal(colorized[2].colorId, '3');
   assert.notEqual(colorized[2].colorId, '11');
   assert.equal(getCalendarEventSymbolKind(colorized[3]), 'exam');
   assert.equal(getCalendarEventSymbolKind(colorized[4]), 'study');
   assert.equal(getCalendarEventSymbolKind(colorized[5]), 'lecture');
-  assert.equal(colorized[5].colorId, '9');
+  assert.notEqual(colorized[5].colorId, '11');
   assert.equal(getCalendarEventSymbolKind(colorized[6]), 'exam');
 
   const exams = extractExamsFromCalendarEvents(colorized, []);
@@ -2030,7 +2027,7 @@ test('TimeEdit "Activity type:" detects Exam Chromebook and Exam Written while e
   );
 });
 
-test('Real UT TimeEdit plain-line descriptions split all 6 activity types with distinct colors and override course title keywords', async () => {
+test('Real UT TimeEdit plain-line descriptions match exact module subject colors and prioritize distinct symbols', async () => {
   const {
     autoColorizeCalendarEvents,
     classifyTimetableActivity,
@@ -2052,6 +2049,24 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
     stripTimetableBookingIdLines('Zwaag\nExam Chromebook\nID 372009'),
     'Zwaag\nExam Chromebook'
   );
+
+  const smartEnvModules = [
+    {
+      id: 'mod-2',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '1',
+      subjects: [
+        { id: 's-lec', code: 'Smart Environments Lectures', name: 'Smart Environments Lectures', ecs: 1.5, colorId: '1' },
+        { id: 's-proj', code: 'Smart Environments Project', name: 'Smart Environments Project', ecs: 3, colorId: '6' },
+        { id: 's-ppc', code: 'P&PC', name: 'Programming & Physical Computing', ecs: 2.5, colorId: '2' },
+        { id: 's-sc', code: 'S&C', name: 'Sounds & Circuits', ecs: 1.5, colorId: '3' },
+        { id: 's-math2', code: 'MATH2', name: 'Mathematics 2', ecs: 2.5, colorId: '5' },
+        { id: 's-iv', code: 'IV', name: 'Interactive Visualisation', ecs: 3, colorId: '7' },
+        { id: 's-prof', code: 'PROFDEV', name: 'Professional Development', ecs: 1, colorId: '4' },
+      ],
+    },
+  ];
 
   const realFeed = [
     {
@@ -2100,7 +2115,7 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
       source: 'google' as const,
     },
     {
-      id: 'ut-tutorial',
+      id: 'ut-tutorial-ppc',
       title: 'Smart Environments Core. 202100240, Programming',
       description: 'De Vries\nTutorial\nID 372013',
       start: '2027-01-04T13:45:00',
@@ -2111,9 +2126,9 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
       source: 'google' as const,
     },
     {
-      id: 'ut-lecture',
+      id: 'ut-lectorial-iv',
       title: 'Interactive Visualisation. 202300041',
-      description: 'Koster\nLecture\nID 372014',
+      description: 'Koster\nLectorial\nID 372014',
       start: '2027-01-05T13:45:00',
       end: '2027-01-05T15:30:00',
       isAllDay: false,
@@ -2122,9 +2137,9 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
       source: 'google' as const,
     },
     {
-      id: 'ut-lectorial',
+      id: 'ut-lecture-math2',
       title: 'Introduction to Engineering. 202000956, Maths 2',
-      description: 'Bakker\nLectorial\nID 372015',
+      description: 'Bakker\nLecture\nID 372015',
       start: '2027-01-04T08:45:00',
       end: '2027-01-04T10:30:00',
       isAllDay: false,
@@ -2133,8 +2148,8 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
       source: 'google' as const,
     },
     {
-      id: 'ut-qa',
-      title: 'M2 Smart Environments. 202000960',
+      id: 'ut-qa-proj',
+      title: 'Smart Environments Core. 202100240, SE Project',
       description: 'Zwaag\nQ&A, Other Non-Educational\nID 372016',
       start: '2027-01-08T13:45:00',
       end: '2027-01-08T15:30:00',
@@ -2143,11 +2158,22 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
       isReadOnlyCalendar: true,
       source: 'google' as const,
     },
+    {
+      id: 'ut-profdev-lec',
+      title: 'Professional Development M2',
+      description: 'Smit\nLecture\nID 372017',
+      start: '2027-01-05T10:45:00',
+      end: '2027-01-05T12:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology MOD02 202000960 Smar...-20261201',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
   ];
 
-  const colorized = autoColorizeCalendarEvents(realFeed, []);
+  const colorized = autoColorizeCalendarEvents(realFeed, smartEnvModules);
 
-  // "Lectures" in title MUST be overridden by plain line "Exam Chromebook"
+  // Exams stay Crimson ('11') regardless of subject color
   assert.equal(getCalendarEventSymbolKind(colorized[0]), 'exam');
   assert.equal(colorized[0].colorId, '11');
   assert.equal(classifyTimetableActivity(colorized[0]).label, 'Exam Chromebook');
@@ -2158,35 +2184,32 @@ test('Real UT TimeEdit plain-line descriptions split all 6 activity types with d
   assert.equal(getCalendarEventSymbolKind(colorized[2]), 'exam');
   assert.equal(colorized[2].colorId, '11');
 
-  // Exam Review must NOT be an exam and gets its own plum color
+  // Exam Review uses its Subject color ('1' Smart Environments Lectures) + exam_review Eye symbol
   assert.equal(getCalendarEventSymbolKind(colorized[3]), 'exam_review');
-  assert.equal(colorized[3].colorId, '3');
+  assert.equal(colorized[3].colorId, '1');
 
+  // Shared "Smart Environments Core" prefix must NOT mask P&PC ("Programming") -> green '2'
   assert.equal(getCalendarEventSymbolKind(colorized[4]), 'tutorial');
   assert.equal(colorized[4].colorId, '2');
 
-  assert.equal(getCalendarEventSymbolKind(colorized[5]), 'lecture');
-  assert.equal(colorized[5].colorId, '9');
+  // IV Lectorial -> cyan '7'
+  assert.equal(getCalendarEventSymbolKind(colorized[5]), 'lectorial');
+  assert.equal(colorized[5].colorId, '7');
 
-  assert.equal(getCalendarEventSymbolKind(colorized[6]), 'lectorial');
+  // Maths 2 Lecture -> MATH2 gold '5'
+  assert.equal(getCalendarEventSymbolKind(colorized[6]), 'lecture');
   assert.equal(colorized[6].colorId, '5');
 
+  // SE Project Q&A -> Smart Environments Project orange '6'
   assert.equal(getCalendarEventSymbolKind(colorized[7]), 'qa_other');
-  assert.equal(colorized[7].colorId, '7');
+  assert.equal(colorized[7].colorId, '6');
 
-  // All 6 measure colors are distinct
-  const distinctColors = new Set([
-    colorized[0].colorId, // exam
-    colorized[3].colorId, // exam_review
-    colorized[4].colorId, // tutorial
-    colorized[5].colorId, // lecture
-    colorized[6].colorId, // lectorial
-    colorized[7].colorId, // qa_other
-  ]);
-  assert.equal(distinctColors.size, 6);
+  // Professional Development Lecture -> PROFDEV rose '4'
+  assert.equal(getCalendarEventSymbolKind(colorized[8]), 'lecture');
+  assert.equal(colorized[8].colorId, '4');
 
   // Upcoming -> Exams gets Normal vs Retake cleanly with no course IDs and excludes Exam Review
-  const exams = extractExamsFromCalendarEvents(colorized, []);
+  const exams = extractExamsFromCalendarEvents(colorized, smartEnvModules);
   assert.deepEqual(
     exams.map((e) => ({ id: e.id, title: e.title, isRetake: e.isRetake })),
     [

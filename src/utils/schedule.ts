@@ -529,37 +529,108 @@ export function matchSubjectInModules(
   const normalizedText = text.toLowerCase();
   const compactText = normalizedText.replace(/[^a-z0-9]/g, '');
 
+  // Pass 1: Explicit course code matches (e.g. "CS 301", "P&PC", "MATH2" / "Maths 2", uppercase "IV")
   for (const mod of modules) {
     for (const sub of mod.subjects) {
-      const codeCompact = sub.code.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const trimmedCode = sub.code.trim();
+      const codeCompact = trimmedCode.toLowerCase().replace(/[^a-z0-9]/g, '');
       if (codeCompact.length >= 3 && compactText.includes(codeCompact)) {
         return { module: mod, subject: sub };
       }
-    }
-  }
-
-  for (const mod of modules) {
-    for (const sub of mod.subjects) {
-      const nameLower = sub.name.trim().toLowerCase();
-      if (nameLower.length >= 4 && normalizedText.includes(nameLower)) {
-        return { module: mod, subject: sub };
-      }
-      const alphaPrefixMatch = /^([a-z]{3,})/i.exec(sub.code.trim().toLowerCase());
-      if (alphaPrefixMatch) {
-        const prefix = alphaPrefixMatch[1];
-        const prefixRe = new RegExp(`\\b${prefix}\\b`, 'i');
-        if (prefixRe.test(normalizedText)) {
+      if (codeCompact.length === 2 && /^[A-Z0-9]{2}$/.test(trimmedCode)) {
+        const exactUpperRe = new RegExp(`\\b${escapeRegExp(trimmedCode)}\\b`);
+        if (exactUpperRe.test(text)) {
           return { module: mod, subject: sub };
         }
       }
-      const tokens = nameLower.split(/\s+/).filter((t) => t.length >= 4);
-      if (tokens.some((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(normalizedText))) {
-        return { module: mod, subject: sub };
+      const codeWithNum = /^([a-z]{3,})s?\s*(\d{1,3}[a-z]?)$/i.exec(trimmedCode);
+      if (codeWithNum) {
+        const aliasRe = new RegExp(
+          `\\b${escapeRegExp(codeWithNum[1].toLowerCase())}s?\\s*${escapeRegExp(codeWithNum[2].toLowerCase())}\\b`,
+          'i'
+        );
+        if (aliasRe.test(normalizedText)) {
+          return { module: mod, subject: sub };
+        }
       }
     }
   }
 
-  return null;
+  // Pass 2: Full subject name match across all subjects (longest match wins)
+  let bestFullMatch: { module: AcademicModule; subject: AcademicSubject; len: number } | null = null;
+  for (const mod of modules) {
+    for (const sub of mod.subjects) {
+      const nameLower = sub.name.trim().toLowerCase();
+      if (
+        nameLower.length >= 4 &&
+        normalizedText.includes(nameLower) &&
+        (!bestFullMatch || nameLower.length > bestFullMatch.len)
+      ) {
+        bestFullMatch = { module: mod, subject: sub, len: nameLower.length };
+      }
+    }
+  }
+  if (bestFullMatch) {
+    return { module: bestFullMatch.module, subject: bestFullMatch.subject };
+  }
+
+  // Pass 3: Uniqueness-weighted token & prefix scoring so shared module-level words
+  // (e.g. "Smart Environments") never mask specific subjects ("Project", "Programming").
+  const tokenFreq = new Map<string, number>();
+  for (const mod of modules) {
+    const modTokens = new Set(mod.name.toLowerCase().split(/\s+/).filter((t) => t.length >= 4));
+    for (const t of modTokens) {
+      tokenFreq.set(t, (tokenFreq.get(t) ?? 0) + 1);
+    }
+    for (const sub of mod.subjects) {
+      const subTokens = new Set(
+        sub.name
+          .trim()
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 4)
+      );
+      for (const t of subTokens) {
+        tokenFreq.set(t, (tokenFreq.get(t) ?? 0) + 1);
+      }
+    }
+  }
+
+  let bestScored: { module: AcademicModule; subject: AcademicSubject; score: number } | null = null;
+
+  for (const mod of modules) {
+    for (const sub of mod.subjects) {
+      let score = 0;
+      const nameLower = sub.name.trim().toLowerCase();
+      const tokens = Array.from(
+        new Set(nameLower.split(/[^a-z0-9]+/).filter((t) => t.length >= 4))
+      );
+
+      for (const tok of tokens) {
+        const tokRe = new RegExp(`\\b${escapeRegExp(tok)}\\b`, 'i');
+        if (tokRe.test(normalizedText)) {
+          const freq = tokenFreq.get(tok) ?? 1;
+          score += freq === 1 ? 10 : 1;
+        }
+      }
+
+      const alphaPrefixMatch = /^([a-z]{3,})/i.exec(sub.code.trim().toLowerCase());
+      if (alphaPrefixMatch) {
+        const prefix = alphaPrefixMatch[1];
+        const prefixRe = new RegExp(`\\b${escapeRegExp(prefix)}s?\\b`, 'i');
+        if (prefixRe.test(normalizedText)) {
+          const freq = tokenFreq.get(prefix) ?? 1;
+          score += freq <= 2 ? 6 : 2;
+        }
+      }
+
+      if (score > 0 && (!bestScored || score > bestScored.score)) {
+        bestScored = { module: mod, subject: sub, score };
+      }
+    }
+  }
+
+  return bestScored ? { module: bestScored.module, subject: bestScored.subject } : null;
 }
 
 export const GENERAL_EVENT_COLOR_ID = '8';
@@ -2060,12 +2131,10 @@ export function autoColorizeCalendarEvents(
 
     if (isAcademic) {
       let workType: StudyWorkType;
-      let timetableKind: TimetableActivityKind | null = null;
       if (ev.workType) {
         workType = ev.workType;
       } else if (isTimetable) {
         const activityInfo = classifyTimetableActivity(ev);
-        timetableKind = activityInfo.kind;
         if (activityInfo.kind === 'exam') {
           workType = 'test';
         } else if (activityInfo.kind === 'study') {
@@ -2077,11 +2146,11 @@ export function autoColorizeCalendarEvents(
         workType = inferWorkTypeFromText(classifyText);
       }
 
+      // Preserve Crimson ('11') exclusively for exams; match all classes, tutorials,
+      // lectorials, reviews, and study blocks to their Subject color (or deterministic course hue).
       let colorId: string;
-      if (isTimetable && !ev.workType) {
-        colorId = timetableKind
-          ? TIMETABLE_ACTIVITY_COLOR_ID[timetableKind]
-          : '1'; // Soft slate-indigo fallback for uncategorized TimeEdit classes
+      if (workType === 'test') {
+        colorId = '11';
       } else if (matched) {
         colorId = resolveStudyBlockColorId(workType, matched.subject, matched.module);
       } else if (courseCode) {
