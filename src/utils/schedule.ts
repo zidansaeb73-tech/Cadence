@@ -1692,7 +1692,7 @@ const PERSONAL_WORK_TITLE_RE =
 const EXPLICIT_SELF_STUDY_RE = /\b(self[- ]?study|zelfstudie)\b/i;
 
 const STRUCTURED_ACTIVITY_LINE_RE =
-  /(?:^|[\n;|•])\s*(?:activity\s*type|event\s*type|session\s*type|class\s*type|activity|type|soort|onderwijsvorm)\s*[:=]\s*([^\n;|•]+)/gi;
+  /(?:^|[\n,;|•])\s*[*_]{0,2}(?:activity\s*type|event\s*type|session\s*type|class\s*type|type\s+of\s+activity|activity|type|soort|onderwijsvorm)(?:\s*\([^)\n]*\))?[*_]{0,2}\s*[:=]\s*[*_]{0,2}\s*([^\n;|•]+)/gi;
 
 export function isTimetableCalendarEvent(
   ev: Pick<
@@ -1706,13 +1706,16 @@ export function isTimetableCalendarEvent(
 
 export function extractStructuredCalendarActivity(description?: string): string {
   if (!description) return '';
-  const plain = stripHtmlToText(description);
+  const normalized = description.replace(/\\n/g, '\n');
+  const plain = stripHtmlToText(normalized);
   if (!plain) return '';
   const values: string[] = [];
   STRUCTURED_ACTIVITY_LINE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = STRUCTURED_ACTIVITY_LINE_RE.exec(plain)) !== null) {
-    const val = match[1]?.trim();
+    // Trim off any trailing inline field label (e.g. ", Room: Therm 1")
+    const rawVal = (match[1] ?? '').split(/,\s*[A-Za-z][A-Za-z\s()]{1,24}\s*[:=]/)[0];
+    const val = rawVal.replace(/[*_]{1,2}$/, '').trim();
     if (val) values.push(val);
   }
   return values.join(' ');

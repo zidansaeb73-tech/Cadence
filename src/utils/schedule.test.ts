@@ -1912,6 +1912,14 @@ test('TimeEdit "Activity type:" detects Exam Chromebook and Exam Written while e
     extractStructuredCalendarActivity('Course: 202100240; Activity type: Exam review; Room: NH'),
     'Exam review'
   );
+  assert.equal(
+    extractStructuredCalendarActivity('Course: 202100240, Activity type: Exam Chromebook, Room: Therm 1'),
+    'Exam Chromebook'
+  );
+  assert.equal(
+    extractStructuredCalendarActivity('Course: 202000956\\n**Activity type:** Exam Written\\nRoom: NH'),
+    'Exam Written'
+  );
 
   const feed = [
     {
