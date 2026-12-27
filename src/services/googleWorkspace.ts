@@ -77,9 +77,34 @@ export interface FetchCalendarEventsResult {
   warning?: string;
 }
 
+const CALENDAR_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedCalendarList: {
+  token: string;
+  calendars: GoogleCalendarListEntryRaw[];
+  warning?: string;
+  fetchedAt: number;
+} | null = null;
+
+export function clearGoogleCalendarListCache(): void {
+  cachedCalendarList = null;
+}
+
 async function fetchSelectedGoogleCalendars(
-  accessToken: string
+  accessToken: string,
+  forceRefresh = false
 ): Promise<{ calendars: GoogleCalendarListEntryRaw[]; warning?: string }> {
+  if (
+    !forceRefresh &&
+    cachedCalendarList &&
+    cachedCalendarList.token === accessToken &&
+    Date.now() - cachedCalendarList.fetchedAt < CALENDAR_LIST_CACHE_TTL_MS
+  ) {
+    return {
+      calendars: cachedCalendarList.calendars,
+      warning: cachedCalendarList.warning,
+    };
+  }
+
   const res = await fetch(
     'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100',
     {
@@ -88,6 +113,7 @@ async function fetchSelectedGoogleCalendars(
   );
 
   if (res.status === 401) {
+    clearGoogleCalendarListCache();
     throw new GoogleApiAuthError();
   }
   if (!res.ok) {
@@ -107,19 +133,24 @@ async function fetchSelectedGoogleCalendars(
   const data = (await res.json()) as { items?: GoogleCalendarListEntryRaw[] };
   const items = data.items ?? [];
   const selected = items.filter((cal) => cal.primary || cal.selected !== false);
-  if (selected.length === 0) {
-    return {
-      calendars: [
-        { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' },
-      ],
-    };
-  }
-  return { calendars: selected };
+  const calendars =
+    selected.length > 0
+      ? selected
+      : [
+          { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' as const },
+        ];
+  cachedCalendarList = {
+    token: accessToken,
+    calendars,
+    fetchedAt: Date.now(),
+  };
+  return { calendars };
 }
 
 export async function fetchGoogleCalendarEvents(
   accessToken: string,
-  range?: { timeMin: string; timeMax: string }
+  range?: { timeMin: string; timeMax: string },
+  options?: { forceRefreshCalendars?: boolean }
 ): Promise<FetchCalendarEventsResult> {
   const now = new Date();
   const weekStart = getWeekDates(now)[0];
@@ -136,7 +167,10 @@ export async function fetchGoogleCalendarEvents(
     maxResults: '2500',
   });
 
-  const { calendars, warning: listWarning } = await fetchSelectedGoogleCalendars(accessToken);
+  const { calendars, warning: listWarning } = await fetchSelectedGoogleCalendars(
+    accessToken,
+    Boolean(options?.forceRefreshCalendars)
+  );
 
   const settled = await Promise.allSettled(
     calendars.map(async (cal) => {

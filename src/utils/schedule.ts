@@ -467,13 +467,24 @@ export function getModuleConnectedEcs(mod: AcademicModule): number {
   );
 }
 
+const EXAM_NON_EXAM_GUARD_RE =
+  /\b(exam\s+(?:prep|preparation|review|q\s*&\s*a|qa|info|information|briefing|discussion|feedback|walkthrough)|(?:prep|preparation|study|studying|review|practice|mock|trial|sample)\s+(?:for\s+)?(?:the\s+|a\s+|an\s+)?(?:midterm|exam|test|quiz|tentamen|herkansing|resit|retake|final)|no\s+exam|user\s+test(?:ing)?|unit\s+test(?:ing)?|play\s*test(?:ing)?|a\/b\s+test(?:ing)?|usability\s+test(?:ing)?|stress\s+test(?:ing)?|prototype\s+test(?:ing)?|field\s+test(?:ing)?|beta\s+test(?:ing)?|testing\b)\b/i;
+
+const EXAM_TEST_TITLE_RE =
+  /\b(exam|exams|midterm|oral\s+exam|written\s+exam|resit|retake|re-sit|re-exam|reexam|tentamen|hertentamen|herkansing|toets|quiz|written\s+test|interim\s+test|partial\s+test|test)\b|\bfinal\b(?!\s+(?:upload|submission|draft|due|project|presentation|demo|pitch|prototype|report|paper|essay|lecture|tutorial|workshop|seminar|review|feedback|session|reflection|poster|exhibition|showcase|check|deliverable|version|build|video|code|meeting|class|round|week))/i;
+
 export function inferWorkTypeFromText(text: string): StudyWorkType {
   const lower = text.toLowerCase();
-  if (
-    /\b(test|exam|midterm|oral exam|resit|retake|re-sit|tentamen|herkansing|quiz)\b|\bfinal\b(?!\s+(?:upload|submission|draft|due))/.test(
-      lower
-    )
-  ) {
+  if (EXAM_NON_EXAM_GUARD_RE.test(lower)) {
+    if (/\b(submit|submission|submissions|turn in|hand in|upload|deadline|due date)\b/.test(lower)) {
+      return 'submission';
+    }
+    if (/\b(study|studying|review|prep|prepare|preparation|practice|mock|trial|sample|reading|slides|notes|flashcards|revise|revision|self[- ]?study|zelfstudie)\b/.test(lower)) {
+      return 'study';
+    }
+    return 'assignment';
+  }
+  if (EXAM_TEST_TITLE_RE.test(lower)) {
     return 'test';
   }
   if (
@@ -491,13 +502,13 @@ export function inferWorkTypeFromText(text: string): StudyWorkType {
     return 'assignment';
   }
   if (
-    /\b(study|studying|review|prep|prepare|reading|slides|notes|flashcards|practice|revise|revision)\b/.test(
+    /\b(study|studying|self[- ]?study|zelfstudie|review|prep|prepare|reading|slides|notes|flashcards|practice|revise|revision)\b/.test(
       lower
     )
   ) {
     return 'study';
   }
-  if (/\b(lecture|class|seminar|tutorial|workshop|practicum|colloquium)\b/.test(lower)) {
+  if (/\b(lecture|class|seminar|tutorial|workshop|practicum|colloquium|hoorcollege|werkcollege|instructie)\b/.test(lower)) {
     return 'assignment';
   }
   return 'study';
@@ -1113,13 +1124,36 @@ function mergeModuleSubjects(
 }
 
 const EXPLICIT_EXAM_TITLE_RE =
-  /\b(midterm|final\s+exam|written\s+exam|oral\s+exam|retake|resit|re-sit|tentamen|herkansing|exam)\b/i;
+  /\b(midterm|final\s+exam|written\s+exam|oral\s+exam|written\s+test|interim\s+test|partial\s+test|retake|resit|re-sit|re-exam|reexam|tentamen|hertentamen|herkansing|toets|exam|exams)\b/i;
 
 const EXAM_PREP_WORK_RE =
-  /\b(prep|preparation|practice|study|review|worksheet|homework|workshop)\b/i;
+  /\b(prep|preparation|practice|mock|study|review|worksheet|homework|workshop|q\s*&\s*a)\b/i;
 
 const RETAKE_EXAM_RE =
-  /\b(retake|resit|re-sit|second chance|makeup|make-up|herkansing)\b/i;
+  /\b(retake|resit|re-sit|re-exam|reexam|second\s+chance|2nd\s+chance|second\s+opportunity|2nd\s+opportunity|makeup|make-up|herkansing|hertentamen|repair)\b/i;
+
+/**
+ * Strips long numeric timetable/course IDs (e.g. TimeEdit's "202100240",
+ * "202300041", "202000960") and leftover punctuation from event and exam titles.
+ */
+export function stripTimetableCourseId(title: string): string {
+  if (!title) return '';
+  const cleaned = title
+    .replace(/\s*[([{]\s*\d{6,12}\s*[)\]}]/g, '')
+    .replace(/\s*[-–—]\s*\d{6,12}\b/g, '')
+    .replace(/\b\d{6,12}\b/g, ' ')
+    .replace(/\s*\.\s*,/g, ',')
+    .replace(/\s*\.\s*([-–—])\s*/g, ' $1 ')
+    .replace(/\s*,\s*,/g, ',')
+    .replace(/\s*:\s*:/g, ':')
+    .replace(/\s*[-–—]\s*[-–—]\s*/g, ' - ')
+    .replace(/\s+([.,:;])/g, '$1')
+    .replace(/^[.,:;\-–—\s]+/, '')
+    .replace(/[.,:;\-–—\s]+$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned || title.trim();
+}
 
 function isGenericCourseLabel(code?: string): boolean {
   const key = normalizeKey(code || '');
@@ -1133,12 +1167,12 @@ function isGenericCourseLabel(code?: string): boolean {
 }
 
 function inferSubjectStemFromExamTitle(title: string): string | null {
-  const stripped = title
+  const stripped = stripTimetableCourseId(title)
     .replace(
-      /\b(midterm|final|written|oral|resit|retake|re-sit|herkansing|tentamen|makeup|make-up|exam|test|assessment|prep|part\s+\d+)\b/gi,
+      /\b(midterm|final|written|oral|resit|retake|re-sit|re-exam|reexam|herkansing|hertentamen|tentamen|toets|makeup|make-up|repair|exam|exams|test|assessment|prep|part\s+\d+)\b/gi,
       ' '
     )
-    .replace(/[:\-–|()[\]]/g, ' ')
+    .replace(/[.,:;\-–—|()[\]]/g, ' ')
     .replace(/\b(of|for|in|on|the)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1638,12 +1672,115 @@ export function extractCourseCodeFromText(text: string): string | null {
   return null;
 }
 
+export type CalendarEventSymbolKind =
+  | 'class'
+  | 'study'
+  | 'work'
+  | 'submission'
+  | 'exam'
+  | 'general';
+
+const TIMETABLE_CALENDAR_RE =
+  /time\s*edit|\b(timetable|rooster|class\s*schedule|university\s*schedule|lectures|curriculum|canvas|blackboard|brightspace)\b/i;
+
+const CLASS_TITLE_RE =
+  /\b(lecture|seminar|tutorial|colloquium|practicum|workshop|practical|workgroup|working\s+group|coaching|studio|briefing|kick[- ]?off|hoorcollege|werkcollege|instructie)\b/i;
+
+const PERSONAL_WORK_TITLE_RE =
+  /^(?:Work\s*[·:]|Work\s+on\s+)|\b(assignment|homework|hw|pset|problem\s+set|essay|report|deliverable|linkedin|resume|cv|portfolio|internship|job\s+app(?:lication)?)\b/i;
+
+const EXPLICIT_SELF_STUDY_RE = /\b(self[- ]?study|zelfstudie)\b/i;
+
+const STRUCTURED_ACTIVITY_LINE_RE =
+  /(?:^|\n)\s*(?:activity|event\s*type|type|soort|onderwijsvorm)\s*:\s*([^\n]+)/gi;
+
+export function isTimetableCalendarEvent(
+  ev: Pick<
+    CalendarEventItem,
+    'calendarName' | 'isReadOnlyCalendar' | 'isAllDay' | 'isReminder' | 'linkedTaskId'
+  >
+): boolean {
+  if (ev.isAllDay || ev.isReminder || ev.linkedTaskId) return false;
+  return TIMETABLE_CALENDAR_RE.test(ev.calendarName ?? '');
+}
+
+function extractStructuredCalendarActivity(description?: string): string {
+  if (!description) return '';
+  const values: string[] = [];
+  STRUCTURED_ACTIVITY_LINE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = STRUCTURED_ACTIVITY_LINE_RE.exec(description)) !== null) {
+    const val = match[1]?.trim();
+    if (val) values.push(val);
+  }
+  return values.join(' ');
+}
+
+function extractTimetableCourseKey(title: string): string | null {
+  const numericCode = /\b(\d{6,10})\b/.exec(title)?.[1];
+  if (numericCode) return numericCode;
+  const stem = title
+    .split(/[.,:;(\-–]/)[0]
+    ?.replace(/^(?:m\d+|mod(?:ule)?\s*\d+|q\d+)\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (stem && stem.length >= 4) return stem;
+  return null;
+}
+
+const COURSE_HASH_COLOR_CYCLE = ['9', '6', '2', '3', '5', '7', '4', '10', '1'] as const;
+
 function hashCourseCodeColorId(courseCode: string): string {
   let hash = 0;
   for (let i = 0; i < courseCode.length; i += 1) {
     hash = (hash * 31 + courseCode.charCodeAt(i)) >>> 0;
   }
-  return DEFAULT_MODULE_COLOR_CYCLE[hash % DEFAULT_MODULE_COLOR_CYCLE.length];
+  return COURSE_HASH_COLOR_CYCLE[hash % COURSE_HASH_COLOR_CYCLE.length];
+}
+
+/**
+ * Single source of truth for mapping a calendar event to its legend symbol.
+ */
+export function getCalendarEventSymbolKind(
+  ev: CalendarEventItem
+): CalendarEventSymbolKind {
+  if (ev.workType === 'test') return 'exam';
+  if (ev.workType === 'submission') return 'submission';
+
+  const isLegacyWork = /^Work\s*[·:]/i.test(ev.title);
+  const isLegacyStudy = /^Study\s*[·:]/i.test(ev.title);
+  const isExplicitSelfStudy = EXPLICIT_SELF_STUDY_RE.test(ev.title);
+
+  // Scheduled university timetable events (e.g. TimeEdit) are Classes by default,
+  // except explicit exams, submissions, and self-study sessions.
+  if (isTimetableCalendarEvent(ev) && !isLegacyWork && !isLegacyStudy) {
+    if (isExplicitSelfStudy && ev.workType === 'study') return 'study';
+    return 'class';
+  }
+
+  const isGeneralColor =
+    ev.colorId === GENERAL_EVENT_COLOR_ID &&
+    !ev.workType &&
+    !isLegacyWork &&
+    !isLegacyStudy;
+
+  const isScheduledClass =
+    !isGeneralColor &&
+    ev.colorId !== GENERAL_EVENT_COLOR_ID &&
+    !ev.linkedTaskId &&
+    !isLegacyWork &&
+    !isLegacyStudy &&
+    !isExplicitSelfStudy &&
+    ev.workType !== 'study' &&
+    (CLASS_TITLE_RE.test(ev.title) ||
+      ((Boolean(ev.recurrenceRule) || Boolean(ev.isRecurringInstance)) &&
+        !PERSONAL_WORK_TITLE_RE.test(ev.title)));
+
+  if (isScheduledClass) return 'class';
+  if (ev.workType === 'assignment' || isLegacyWork) return 'work';
+  if (ev.workType === 'study' || isLegacyStudy) return 'study';
+  return 'general';
 }
 
 /**
@@ -1655,24 +1792,58 @@ export function autoColorizeCalendarEvents(
   modules: AcademicModule[]
 ): CalendarEventItem[] {
   return events.map((ev) => {
-    const combinedText = `${ev.title} ${ev.description ?? ''}`.trim();
-    const matched = matchSubjectInModules(combinedText, modules);
-    const courseCode = matched ? null : extractCourseCodeFromText(ev.title);
-    const isAcademic =
-      Boolean(matched) ||
-      Boolean(courseCode) ||
-      Boolean(ev.workType) ||
-      ACADEMIC_CONTEXT_RE.test(combinedText);
+    const isTimetable = isTimetableCalendarEvent(ev);
+    const titleText = ev.title.trim();
+    const combinedText = `${titleText} ${ev.description ?? ''}`.trim();
+    const structuredActivity = extractStructuredCalendarActivity(ev.description);
+    const classifyText = structuredActivity
+      ? `${titleText} ${structuredActivity}`.trim()
+      : titleText;
 
-    if (ev.isReminder && !isAcademic) {
+    // Prefer title-based subject matching so cross-references in descriptions don't miscolor events.
+    const matched =
+      matchSubjectInModules(titleText, modules) ??
+      matchSubjectInModules(combinedText, modules);
+
+    const courseCode = matched
+      ? null
+      : extractCourseCodeFromText(titleText) ??
+        (isTimetable ? extractTimetableCourseKey(titleText) : null);
+
+    const isAcademic =
+      !ev.isAllDay &&
+      (Boolean(matched) ||
+        Boolean(courseCode) ||
+        Boolean(ev.workType) ||
+        isTimetable ||
+        ACADEMIC_CONTEXT_RE.test(titleText));
+
+    if ((ev.isReminder || ev.isAllDay) && !ev.workType) {
       return {
         ...ev,
-        colorId: GENERAL_EVENT_COLOR_ID,
+        colorId: ev.colorId || GENERAL_EVENT_COLOR_ID,
       };
     }
 
     if (isAcademic) {
-      const workType = ev.workType ?? inferWorkTypeFromText(combinedText);
+      let workType: StudyWorkType;
+      if (ev.workType) {
+        workType = ev.workType;
+      } else if (isTimetable) {
+        const inferred = inferWorkTypeFromText(classifyText);
+        if (inferred === 'test') {
+          workType = 'test';
+        } else if (EXPLICIT_SELF_STUDY_RE.test(classifyText)) {
+          workType = 'study';
+        } else {
+          // Regular scheduled TimeEdit classes default to non-study solid styling
+          // and map to the Class square in getCalendarEventSymbolKind.
+          workType = 'assignment';
+        }
+      } else {
+        workType = inferWorkTypeFromText(classifyText);
+      }
+
       let colorId: string;
       if (matched) {
         colorId = resolveStudyBlockColorId(workType, matched.subject, matched.module);
@@ -1776,16 +1947,44 @@ export function extractExamsFromCalendarEvents(
   const extracted: ExamItem[] = [];
 
   for (const ev of events) {
-    if (ev.id.startsWith('submission-ev-') || ev.isReminder) continue;
-    const title = ev.title.trim();
-    if (!title) continue;
-    if (!EXPLICIT_EXAM_TITLE_RE.test(title)) continue;
-    if (EXAM_PREP_WORK_RE.test(title) || /^exam prep\b/i.test(title)) continue;
+    if (
+      ev.id.startsWith('submission-ev-') ||
+      ev.isReminder ||
+      ev.isAllDay ||
+      ev.linkedTaskId
+    ) {
+      continue;
+    }
+    const rawTitle = ev.title.trim();
+    if (!rawTitle) continue;
 
-    const combinedText = `${title} ${ev.description ?? ''}`.trim();
-    const matched = matchSubjectInModules(combinedText, modules);
-    const codeFromTitle = extractCourseCodeFromText(title);
-    const inferredStem = inferSubjectStemFromExamTitle(title);
+    const structuredActivity = extractStructuredCalendarActivity(ev.description);
+    const classifyText = structuredActivity
+      ? `${rawTitle} ${structuredActivity}`.trim()
+      : rawTitle;
+
+    if (
+      EXAM_PREP_WORK_RE.test(rawTitle) ||
+      /^exam\s*prep\b/i.test(rawTitle) ||
+      EXAM_NON_EXAM_GUARD_RE.test(classifyText)
+    ) {
+      continue;
+    }
+
+    const isTimetable = isTimetableCalendarEvent(ev);
+    const isExam =
+      ev.workType === 'test' ||
+      EXPLICIT_EXAM_TITLE_RE.test(classifyText) ||
+      (isTimetable && EXAM_TEST_TITLE_RE.test(classifyText));
+    if (!isExam) continue;
+
+    const cleanTitle = isTimetable ? stripTimetableCourseId(rawTitle) : rawTitle;
+    const combinedText = `${cleanTitle} ${ev.description ?? ''}`.trim();
+    const matched =
+      matchSubjectInModules(cleanTitle, modules) ??
+      matchSubjectInModules(combinedText, modules);
+    const codeFromTitle = extractCourseCodeFromText(cleanTitle);
+    const inferredStem = inferSubjectStemFromExamTitle(cleanTitle);
 
     const courseCode =
       matched?.subject.code ??
@@ -1798,10 +1997,10 @@ export function extractExamsFromCalendarEvents(
       id: `cal-exam-${ev.id}`,
       courseCode,
       courseName,
-      title,
+      title: cleanTitle,
       dateTime: ev.start,
       location: ev.location || undefined,
-      isRetake: RETAKE_EXAM_RE.test(combinedText),
+      isRetake: RETAKE_EXAM_RE.test(classifyText),
       subjectId: matched?.subject.id,
       source: 'calendar',
     });

@@ -1663,3 +1663,231 @@ test('resolveDraftClassification honors forced category, workType, and subject m
   assert.equal(normalizedExam.workType, 'study');
   assert.equal(normalizedExam.colorId, '7');
 });
+
+test('TimeEdit timetable events and recurring classes map accurately to legend symbols without false Exam/Work/Study tags', async () => {
+  const {
+    autoColorizeCalendarEvents,
+    getCalendarEventSymbolKind,
+    GENERAL_EVENT_COLOR_ID,
+  } = await import('./schedule');
+
+  const timeEditEvents = [
+    {
+      id: 'te-se-proj',
+      title: 'Smart Environments Core. 202100240, SE Project',
+      description: 'Prepare for final demo and run user test on prototype.',
+      start: '2027-01-04T13:45:00',
+      end: '2027-01-04T15:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-eng-1',
+      title: 'Introduction to Engineering. 202000956, Lecture',
+      start: '2027-01-04T08:45:00',
+      end: '2027-01-04T10:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-eng-2',
+      title: 'Introduction to Engineering. 202000956, Tutorial',
+      start: '2027-01-05T08:45:00',
+      end: '2027-01-05T10:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-iv',
+      title: 'Interactive Visualisation. 202300041',
+      start: '2027-01-05T13:45:00',
+      end: '2027-01-05T17:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-pd-pres',
+      title: 'Professional Development M2. Final Presentation',
+      start: '2027-01-05T10:45:00',
+      end: '2027-01-05T12:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-exam',
+      title: 'Introduction to Engineering. 202000956',
+      description: 'Activity: Written Exam\nRoom: Therm 1',
+      start: '2027-01-08T08:45:00',
+      end: '2027-01-08T10:15:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-selfstudy',
+      title: 'Smart Environments Self-study',
+      start: '2027-01-06T10:45:00',
+      end: '2027-01-06T12:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'holiday',
+      title: 'Epiphany',
+      start: '2027-01-06',
+      end: '2027-01-07',
+      isAllDay: true,
+      calendarName: 'Holidays in Poland',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'rec-class',
+      title: 'Algorithms Seminar',
+      start: '2027-01-06T14:00:00',
+      end: '2027-01-06T15:30:00',
+      isAllDay: false,
+      isRecurringInstance: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'personal-work',
+      title: 'Work on Problem Set 6',
+      start: '2027-01-06T18:00:00',
+      end: '2027-01-06T19:30:00',
+      isAllDay: false,
+      linkedTaskId: 'task-123',
+      workType: 'assignment' as const,
+      source: 'google' as const,
+    },
+  ];
+
+  const colorized = autoColorizeCalendarEvents(timeEditEvents, []);
+
+  assert.equal(getCalendarEventSymbolKind(colorized[0]), 'class');
+  assert.equal(getCalendarEventSymbolKind(colorized[1]), 'class');
+  assert.equal(getCalendarEventSymbolKind(colorized[2]), 'class');
+  // Same course code gets identical color across lecture and tutorial
+  assert.equal(colorized[1].colorId, colorized[2].colorId);
+  assert.notEqual(colorized[0].colorId, GENERAL_EVENT_COLOR_ID);
+
+  // No keyword in title on TimeEdit feed still maps to Class (not Study)
+  assert.equal(getCalendarEventSymbolKind(colorized[3]), 'class');
+  // "Final Presentation" is NOT a crimson Exam
+  assert.equal(getCalendarEventSymbolKind(colorized[4]), 'class');
+  // Structured "Activity: Written Exam" IS detected as Exam
+  assert.equal(getCalendarEventSymbolKind(colorized[5]), 'exam');
+  assert.equal(colorized[5].colorId, '11');
+  // Explicit self-study maps to Study
+  assert.equal(getCalendarEventSymbolKind(colorized[6]), 'study');
+  // All-day holiday stays neutral General
+  assert.equal(colorized[7].colorId, GENERAL_EVENT_COLOR_ID);
+  assert.equal(getCalendarEventSymbolKind(colorized[7]), 'general');
+  // Recurring Google Calendar instance (without recurrenceRule) maps to Class
+  assert.equal(getCalendarEventSymbolKind(colorized[8]), 'class');
+  // Personal task-linked Work block stays Work
+  assert.equal(getCalendarEventSymbolKind(colorized[9]), 'work');
+});
+
+test('stripTimetableCourseId removes numeric course IDs and TimeEdit exams parse into Normal vs Retakes without IDs', async () => {
+  const { stripTimetableCourseId, extractExamsFromCalendarEvents } = await import('./schedule');
+
+  assert.equal(
+    stripTimetableCourseId('Smart Environments Core. 202100240, SE Project'),
+    'Smart Environments Core, SE Project'
+  );
+  assert.equal(
+    stripTimetableCourseId('Interactive Visualisation. 202300041'),
+    'Interactive Visualisation'
+  );
+  assert.equal(
+    stripTimetableCourseId('M2 Smart Environments. 202000960'),
+    'M2 Smart Environments'
+  );
+  assert.equal(
+    stripTimetableCourseId('Introduction to Engineering (202000956) - Resit Exam'),
+    'Introduction to Engineering - Resit Exam'
+  );
+  // Short course numbers and 4-digit years remain untouched
+  assert.equal(stripTimetableCourseId('CHEM 112: Exam 2026'), 'CHEM 112: Exam 2026');
+
+  const events = [
+    {
+      id: 'te-normal',
+      title: 'Introduction to Engineering. 202000956',
+      description: 'Activity: Written Exam\nNote: retake is scheduled next quarter',
+      start: '2027-01-08T08:45:00',
+      end: '2027-01-08T10:15:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      location: 'Therm 1',
+      source: 'google' as const,
+    },
+    {
+      id: 'te-retake',
+      title: 'Smart Environments Core. 202100240, Hertentamen',
+      start: '2027-01-15T13:45:00',
+      end: '2027-01-15T16:45:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      location: 'Sports Hall',
+      source: 'google' as const,
+    },
+    {
+      id: 'te-final-pres',
+      title: 'Professional Development M2. 202000961, Final Presentation',
+      start: '2027-01-05T10:45:00',
+      end: '2027-01-05T12:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'te-test',
+      title: 'Interactive Visualisation. 202300041, Test 1',
+      start: '2027-01-12T09:00:00',
+      end: '2027-01-12T10:30:00',
+      isAllDay: false,
+      calendarName: 'TimeEdit-Creative Technology',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+  ];
+
+  const extracted = extractExamsFromCalendarEvents(events, []);
+  assert.equal(extracted.length, 3);
+
+  const normalExam = extracted.find((e) => e.id === 'cal-exam-te-normal');
+  assert.ok(normalExam);
+  assert.equal(normalExam.isRetake, false); // Prose "retake" note must not flip Normal -> Retake
+  assert.equal(normalExam.title, 'Introduction to Engineering');
+  assert.equal(/\d{6,}/.test(normalExam.courseCode), false);
+  assert.equal(/\d{6,}/.test(normalExam.courseName), false);
+
+  const retakeExam = extracted.find((e) => e.id === 'cal-exam-te-retake');
+  assert.ok(retakeExam);
+  assert.equal(retakeExam.isRetake, true);
+  assert.equal(retakeExam.title, 'Smart Environments Core, Hertentamen');
+  assert.equal(/\d{6,}/.test(retakeExam.courseCode), false);
+
+  const testExam = extracted.find((e) => e.id === 'cal-exam-te-test');
+  assert.ok(testExam);
+  assert.equal(testExam.isRetake, false);
+  assert.equal(testExam.title, 'Interactive Visualisation, Test 1');
+});

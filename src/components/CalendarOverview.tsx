@@ -30,16 +30,20 @@ import {
   buildSubmissionCalendarEvents,
   computeDayEventLayout,
   formatEventTimeRange,
+  getCalendarEventSymbolKind,
   getRangeForCalendarView,
   getSubjectWorkHex,
   getWeekDates,
   isTaskAlreadyOnCalendar,
   isTaskVisibleInActiveList,
+  isTimetableCalendarEvent,
   matchSubjectInModules,
   resolveDraftClassification,
   stripAcademicTitlePrefix,
   stripAutoModuleSummary,
+  stripTimetableCourseId,
   toLocalDateKey,
+  type CalendarEventSymbolKind,
 } from '../utils/schedule';
 
 export type CalendarViewMode = 'week' | 'day';
@@ -437,36 +441,7 @@ function getHoverCardStyle(rect: DOMRect): {
   return { top: `${top}px`, left: `${left}px` };
 }
 
-type EventSymbolKind =
-  | 'class'
-  | 'study'
-  | 'work'
-  | 'submission'
-  | 'exam'
-  | 'general';
-
-const CLASS_TITLE_RE =
-  /\b(lecture|seminar|tutorial|colloquium|practicum|workshop)\b/i;
-
-function getEventSymbolKind(ev: CalendarEventItem): EventSymbolKind {
-  if (ev.workType === 'test') return 'exam';
-  if (ev.workType === 'submission') return 'submission';
-  const isLegacyWork = /^Work\s*[·:]/i.test(ev.title);
-  const isLegacyStudy = /^Study\s*[·:]/i.test(ev.title);
-  const isGeneralColor = ev.colorId === '8' && !ev.workType && !isLegacyWork && !isLegacyStudy;
-  if (
-    !isGeneralColor &&
-    ev.colorId !== '8' &&
-    ev.workType !== 'study' &&
-    (Boolean(ev.recurrenceRule) ||
-      (CLASS_TITLE_RE.test(ev.title) && !isLegacyWork && !isLegacyStudy))
-  ) {
-    return 'class';
-  }
-  if (ev.workType === 'assignment' || isLegacyWork) return 'work';
-  if (ev.workType === 'study' || isLegacyStudy) return 'study';
-  return 'general';
-}
+type EventSymbolKind = CalendarEventSymbolKind;
 
 function renderEventSymbol(
   kind: EventSymbolKind,
@@ -541,7 +516,10 @@ function resolveEventDisplay(
   cleanDescription?: string;
 } {
   const cleanDescription = stripAutoModuleSummary(ev.description);
-  const symbolKind = getEventSymbolKind(ev);
+  const symbolKind = getCalendarEventSymbolKind(ev);
+  const baseTitle = isTimetableCalendarEvent(ev)
+    ? stripTimetableCourseId(ev.title)
+    : ev.title;
 
   if (symbolKind === 'class') {
     const matched = matchSubjectInModules(`${ev.title} ${ev.description ?? ''}`, modules);
@@ -553,7 +531,7 @@ function resolveEventDisplay(
     ).trim();
     return {
       symbolKind,
-      displayTitle: ev.title,
+      displayTitle: baseTitle,
       metaLabel: subjectLabel ? `${subjectLabel} · Class` : 'Class',
       cleanDescription,
     };
@@ -562,7 +540,7 @@ function resolveEventDisplay(
   if (symbolKind === 'general') {
     return {
       symbolKind,
-      displayTitle: ev.title,
+      displayTitle: baseTitle,
       metaLabel: 'General',
       cleanDescription,
     };
@@ -584,7 +562,7 @@ function resolveEventDisplay(
   ).trim();
 
   const displayTitle = stripAcademicTitlePrefix(
-    ev.title,
+    baseTitle,
     matched?.subject ??
       (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
     { stripSubject: true }
@@ -1264,7 +1242,7 @@ export function CalendarOverview({
       </div>
 
       {/* Week or Day Time-Grid (6:00 AM to 12:00 AM Midnight) */}
-      {isLoading ? (
+      {isLoading && events.length === 0 ? (
         <div className="space-y-2 py-3 flex-1" aria-busy="true">
           <div className="h-8 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded animate-pulse" />
           <div className="h-64 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded animate-pulse" />
@@ -1622,7 +1600,8 @@ export function CalendarOverview({
 
                     {positioned.map((pos) => {
                       const ev = pos.event;
-                      const isStudyTint = ev.workType === 'study';
+                      const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
+                      const isStudyTint = evDisplay.symbolKind === 'study';
                       const palette = isStudyTint
                         ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
                           STUDY_LIGHTER_PALETTE.default
@@ -1630,7 +1609,6 @@ export function CalendarOverview({
                           CALM_EVENT_PALETTE.default;
                       const widthPct = 100 / pos.colCount;
                       const leftPct = pos.colIndex * widthPct;
-                      const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
                       const timeLabel = formatCompactEventTime(ev);
                       const fullTimeLabel = formatEventTimeRange(ev);
                       const approxHeightPx =
@@ -1758,7 +1736,7 @@ export function CalendarOverview({
       {selectedEvent && (() => {
         const selDisplay = resolveEventDisplay(selectedEvent, modules, calendarTasks);
         const selPalette =
-          selectedEvent.workType === 'study'
+          selDisplay.symbolKind === 'study'
             ? STUDY_LIGHTER_PALETTE[selectedEvent.colorId ?? 'default'] ??
               STUDY_LIGHTER_PALETTE.default
             : CALM_EVENT_PALETTE[selectedEvent.colorId ?? 'default'] ??
@@ -1868,7 +1846,7 @@ export function CalendarOverview({
           const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
           const posStyle = getHoverCardStyle(hoveredPreview.rect);
           const palette =
-            ev.workType === 'study'
+            evDisplay.symbolKind === 'study'
               ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
                 STUDY_LIGHTER_PALETTE.default
               : CALM_EVENT_PALETTE[ev.colorId ?? 'default'] ??

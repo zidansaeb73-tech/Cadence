@@ -43,6 +43,7 @@ import {
   logout,
 } from './services/googleAuth';
 import {
+  clearGoogleCalendarListCache,
   createGoogleCalendarEvent,
   createGoogleTask,
   deleteGoogleCalendarEvent,
@@ -276,6 +277,10 @@ export default function App() {
   const activeRangeRef = useRef<{ timeMin: string; timeMax: string } | undefined>(
     undefined
   );
+  const fetchedCalendarWindowRef = useRef<{ timeMin: number; timeMax: number } | null>(
+    null
+  );
+  const isExpandingWindowRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!lastIngestSummary) return;
@@ -593,7 +598,8 @@ export default function App() {
     async (
       token: string,
       silent = false,
-      range?: { timeMin: string; timeMax: string }
+      range?: { timeMin: string; timeMax: string },
+      options?: { forceRefreshCalendars?: boolean }
     ) => {
       if (!silent) {
         setIsLoadingCalendar(true);
@@ -602,25 +608,45 @@ export default function App() {
       }
 
       const targetRange = range ?? activeRangeRef.current;
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+      const lookbackStart = new Date(todayStart);
+      lookbackStart.setDate(lookbackStart.getDate() - 14);
+      const lookaheadEnd = new Date(todayStart);
+      lookaheadEnd.setDate(lookaheadEnd.getDate() + 90);
+      const fetchRange = targetRange
+        ? {
+            timeMin: (() => {
+              const ms = Math.min(
+                new Date(targetRange.timeMin).getTime(),
+                lookbackStart.getTime()
+              );
+              return Number.isFinite(ms) ? new Date(ms).toISOString() : targetRange.timeMin;
+            })(),
+            timeMax: (() => {
+              const ms = Math.max(
+                new Date(targetRange.timeMax).getTime(),
+                lookaheadEnd.getTime()
+              );
+              return Number.isFinite(ms) ? new Date(ms).toISOString() : targetRange.timeMax;
+            })(),
+          }
+        : {
+            timeMin: lookbackStart.toISOString(),
+            timeMax: lookaheadEnd.toISOString(),
+          };
 
-      try {
-        const [calResult, listIds] = await Promise.all([
-          fetchGoogleCalendarEvents(token, targetRange),
-          ensureDualGoogleTaskLists(token),
-        ]);
-        setEvents(calResult.events);
-        if (calResult.warning) {
-          setWorkspaceError(calResult.warning);
-        }
-        setTaskListIds(listIds);
-        const googleTasks = await fetchGoogleTasks(token, listIds);
-        setTasks(googleTasks);
-        lastSyncAtRef.current = Date.now();
-      } catch (err: unknown) {
+      let hadAuthError = false;
+      const handleErr = (err: unknown) => {
         if (err instanceof GoogleApiAuthError) {
-          clearCachedAccessToken();
-          setNeedsAuth(true);
-          setWorkspaceError(err.message);
+          if (!hadAuthError) {
+            hadAuthError = true;
+            clearCachedAccessToken();
+            clearGoogleCalendarListCache();
+            fetchedCalendarWindowRef.current = null;
+            setNeedsAuth(true);
+            setWorkspaceError(err.message);
+          }
         } else if (!silent) {
           setWorkspaceError(
             err instanceof Error
@@ -628,11 +654,43 @@ export default function App() {
               : 'Unable to sync Google Calendar or Tasks.'
           );
         }
-      } finally {
-        if (!silent) {
-          setIsLoadingCalendar(false);
-          setIsLoadingTasks(false);
-        }
+      };
+
+      // Fetch calendar and tasks independently so calendar events render immediately
+      // without waiting for Google Tasks round-trips.
+      const calPromise = fetchGoogleCalendarEvents(token, fetchRange, {
+        forceRefreshCalendars: options?.forceRefreshCalendars,
+      })
+        .then((calResult) => {
+          setEvents(calResult.events);
+          const minMs = new Date(fetchRange.timeMin).getTime();
+          const maxMs = new Date(fetchRange.timeMax).getTime();
+          if (Number.isFinite(minMs) && Number.isFinite(maxMs)) {
+            fetchedCalendarWindowRef.current = { timeMin: minMs, timeMax: maxMs };
+          }
+          if (calResult.warning) {
+            setWorkspaceError(calResult.warning);
+          }
+        })
+        .catch(handleErr)
+        .finally(() => {
+          if (!silent) setIsLoadingCalendar(false);
+        });
+
+      const tasksPromise = ensureDualGoogleTaskLists(token)
+        .then(async (listIds) => {
+          setTaskListIds(listIds);
+          const googleTasks = await fetchGoogleTasks(token, listIds);
+          setTasks(googleTasks);
+        })
+        .catch(handleErr)
+        .finally(() => {
+          if (!silent) setIsLoadingTasks(false);
+        });
+
+      await Promise.all([calPromise, tasksPromise]);
+      if (!hadAuthError) {
+        lastSyncAtRef.current = Date.now();
       }
     },
     []
@@ -1050,6 +1108,8 @@ export default function App() {
 
   const handleLogout = async () => {
     await logout();
+    clearGoogleCalendarListCache();
+    fetchedCalendarWindowRef.current = null;
     setUser(null);
     setNeedsAuth(true);
     setEvents([]);
@@ -1065,8 +1125,93 @@ export default function App() {
       setNeedsAuth(true);
       return;
     }
-    await loadGoogleWorkspaceData(token, false, range ?? activeRangeRef.current);
+    await loadGoogleWorkspaceData(token, false, range ?? activeRangeRef.current, {
+      forceRefreshCalendars: true,
+    });
   };
+
+  const handleCalendarRangeChange = useCallback(
+    async (range: { timeMin: string; timeMax: string }) => {
+      activeRangeRef.current = range;
+      const reqMin = new Date(range.timeMin).getTime();
+      const reqMax = new Date(range.timeMax).getTime();
+      const cached = fetchedCalendarWindowRef.current;
+
+      // Instant 0ms navigation when the requested week/day is already in memory
+      if (
+        cached &&
+        Number.isFinite(reqMin) &&
+        Number.isFinite(reqMax) &&
+        reqMin >= cached.timeMin &&
+        reqMax <= cached.timeMax
+      ) {
+        return;
+      }
+
+      if (isExpandingWindowRef.current) return;
+      const token = await getAccessToken();
+      if (!token) {
+        setNeedsAuth(true);
+        return;
+      }
+
+      const dayMs = 24 * 60 * 60 * 1000;
+      const expandedMin = cached
+        ? Math.min(cached.timeMin, reqMin - 30 * dayMs)
+        : reqMin - 14 * dayMs;
+      const expandedMax = cached
+        ? Math.max(cached.timeMax, reqMax + 60 * dayMs)
+        : reqMax + 90 * dayMs;
+      const fetchMin = reqMin < (cached?.timeMin ?? Infinity) ? reqMin - 30 * dayMs : cached?.timeMax ?? reqMin - 14 * dayMs;
+      const fetchMax = reqMax > (cached?.timeMax ?? -Infinity) ? reqMax + 60 * dayMs : cached?.timeMin ?? reqMax + 90 * dayMs;
+
+      if (!Number.isFinite(fetchMin) || !Number.isFinite(fetchMax) || fetchMin >= fetchMax) {
+        return;
+      }
+
+      isExpandingWindowRef.current = true;
+      setIsLoadingCalendar(true);
+      try {
+        const calResult = await fetchGoogleCalendarEvents(token, {
+          timeMin: new Date(fetchMin).toISOString(),
+          timeMax: new Date(fetchMax).toISOString(),
+        });
+        setEvents((prev) => {
+          const seen = new Set(
+            prev.map((ev) => `${ev.calendarId ?? 'primary'}:${ev.id}:${ev.start}`)
+          );
+          const merged = [...prev];
+          for (const ev of calResult.events) {
+            const key = `${ev.calendarId ?? 'primary'}:${ev.id}:${ev.start}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push(ev);
+          }
+          merged.sort((a, b) => a.start.localeCompare(b.start));
+          return merged;
+        });
+        fetchedCalendarWindowRef.current = {
+          timeMin: expandedMin,
+          timeMax: expandedMax,
+        };
+        if (calResult.warning) {
+          setWorkspaceError(calResult.warning);
+        }
+      } catch (err: unknown) {
+        if (err instanceof GoogleApiAuthError) {
+          clearCachedAccessToken();
+          clearGoogleCalendarListCache();
+          fetchedCalendarWindowRef.current = null;
+          setNeedsAuth(true);
+          setWorkspaceError(err.message);
+        }
+      } finally {
+        isExpandingWindowRef.current = false;
+        setIsLoadingCalendar(false);
+      }
+    },
+    []
+  );
 
   // 100% local JSON import: NEVER auto-creates study tasks or study/work calendar blocks.
   // Only assignment submission due dates are plotted via CalendarOverview.
@@ -1889,7 +2034,7 @@ export default function App() {
                   isConnected={isGoogleConnected}
                   externalDraftPreview={externalDraftPreview}
                   onRefresh={handleRefreshCalendar}
-                  onRangeChange={handleRefreshCalendar}
+                  onRangeChange={handleCalendarRangeChange}
                   onOpenNewEvent={handleOpenManualNewEvent}
                   onQuickSaveEvent={handleQuickSaveCalendarBlock}
                   onRequestDeleteEvent={handleRequestDeleteEvent}
