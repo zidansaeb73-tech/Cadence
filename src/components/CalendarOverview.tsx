@@ -6,7 +6,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Eye,
   GraduationCap,
+  HelpCircle,
   MapPin,
   Maximize2,
   Minimize2,
@@ -28,6 +30,7 @@ import type {
 import {
   addMinutesToTimeString,
   buildSubmissionCalendarEvents,
+  classifyTimetableActivity,
   computeDayEventLayout,
   formatEventTimeRange,
   getCalendarEventSymbolKind,
@@ -41,6 +44,7 @@ import {
   resolveDraftClassification,
   stripAcademicTitlePrefix,
   stripAutoModuleSummary,
+  stripTimetableBookingIdLines,
   stripTimetableCourseId,
   toLocalDateKey,
   type CalendarEventSymbolKind,
@@ -484,7 +488,38 @@ function renderEventSymbol(
       />
     );
   }
-  if (kind === 'class') {
+  if (kind === 'exam_review') {
+    return (
+      <Eye
+        style={{ color: swatchColor }}
+        strokeWidth={2.2}
+        aria-hidden="true"
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-2.5 h-2.5 mt-[2px]'}`}
+      />
+    );
+  }
+  if (kind === 'qa_other') {
+    return (
+      <HelpCircle
+        style={{ color: swatchColor }}
+        strokeWidth={2.2}
+        aria-hidden="true"
+        className={`shrink-0 ${size === 'md' ? 'w-3.5 h-3.5 mt-[2px]' : 'w-2.5 h-2.5 mt-[2px]'}`}
+      />
+    );
+  }
+  if (kind === 'lectorial') {
+    return (
+      <span
+        aria-hidden="true"
+        style={{ backgroundColor: swatchColor }}
+        className={`rotate-45 rounded-[1px] shrink-0 ${
+          size === 'md' ? 'w-2 h-2 mt-[5px]' : 'w-1.5 h-1.5 mt-[4.5px]'
+        }`}
+      />
+    );
+  }
+  if (kind === 'class' || kind === 'lecture' || kind === 'tutorial') {
     return (
       <span
         aria-hidden="true"
@@ -515,13 +550,23 @@ function resolveEventDisplay(
   metaLabel: string | null;
   cleanDescription?: string;
 } {
-  const cleanDescription = stripAutoModuleSummary(ev.description);
+  const isTimetable = isTimetableCalendarEvent(ev);
+  const rawCleanDescription = stripAutoModuleSummary(ev.description);
+  const cleanDescription = isTimetable
+    ? stripTimetableBookingIdLines(rawCleanDescription)
+    : rawCleanDescription;
   const symbolKind = getCalendarEventSymbolKind(ev);
-  const baseTitle = isTimetableCalendarEvent(ev)
-    ? stripTimetableCourseId(ev.title)
-    : ev.title;
+  const timetableActivity = isTimetable ? classifyTimetableActivity(ev) : null;
+  const baseTitle = isTimetable ? stripTimetableCourseId(ev.title) : ev.title;
 
-  if (symbolKind === 'class') {
+  if (
+    symbolKind === 'class' ||
+    symbolKind === 'lecture' ||
+    symbolKind === 'tutorial' ||
+    symbolKind === 'lectorial' ||
+    symbolKind === 'qa_other' ||
+    symbolKind === 'exam_review'
+  ) {
     const matched = matchSubjectInModules(`${ev.title} ${ev.description ?? ''}`, modules);
     const subjectLabel = (
       ev.subjectLabel ||
@@ -529,10 +574,11 @@ function resolveEventDisplay(
       matched?.subject.code ||
       ''
     ).trim();
+    const activityLabel = timetableActivity?.label || 'Class';
     return {
       symbolKind,
       displayTitle: baseTitle,
-      metaLabel: subjectLabel ? `${subjectLabel} · Class` : 'Class',
+      metaLabel: subjectLabel ? `${subjectLabel} · ${activityLabel}` : activityLabel,
       cleanDescription,
     };
   }
@@ -561,12 +607,15 @@ function resolveEventDisplay(
     ''
   ).trim();
 
-  const displayTitle = stripAcademicTitlePrefix(
-    baseTitle,
-    matched?.subject ??
-      (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
-    { stripSubject: true }
-  );
+  const displayTitle =
+    isTimetable && symbolKind === 'exam'
+      ? baseTitle
+      : stripAcademicTitlePrefix(
+          baseTitle,
+          matched?.subject ??
+            (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
+          { stripSubject: true }
+        );
 
   const kindLabel =
     symbolKind === 'submission'
@@ -574,8 +623,8 @@ function resolveEventDisplay(
       : symbolKind === 'work'
       ? 'Work session'
       : symbolKind === 'exam'
-      ? 'Exam'
-      : 'Study session';
+      ? timetableActivity?.rawActivity || 'Exam'
+      : timetableActivity?.rawActivity || 'Study session';
 
   const metaLabel = subjectLabel ? `${subjectLabel} · ${kindLabel}` : kindLabel;
 
@@ -914,6 +963,11 @@ export function CalendarOverview({
     }
     return map;
   }, [visibleEvents, submissionScheduleEvents]);
+
+  const hasTimetableEvents = useMemo(
+    () => visibleEvents.some((ev) => isTimetableCalendarEvent(ev)),
+    [visibleEvents]
+  );
 
   const positionedByDateKey = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeDayEventLayout>>();
@@ -1698,38 +1752,92 @@ export function CalendarOverview({
         </div>
       )}
 
-      {/* Quiet Symbol Key — clean 3x2 grid on mobile, inline row on desktop */}
+      {/* Quiet Symbol Key — splits by TimeEdit activity measures when timetable events are loaded */}
       <div
         aria-label="Color and symbol key"
-        className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1.5 sm:gap-y-1 text-[11.5px] sm:text-xs text-[#52525B] dark:text-[#A1A1AA] pt-0.5 shrink-0"
+        className={
+          hasTimetableEvents
+            ? 'grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-3 sm:gap-x-3.5 gap-y-1.5 sm:gap-y-1 text-[11px] sm:text-[11.5px] text-[#52525B] dark:text-[#A1A1AA] pt-0.5 shrink-0'
+            : 'grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1.5 sm:gap-y-1 text-[11.5px] sm:text-xs text-[#52525B] dark:text-[#A1A1AA] pt-0.5 shrink-0'
+        }
       >
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-[3px] bg-[#2B5B9E]" aria-hidden="true" />
-          <span>Class</span>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <BookOpen className="w-3 h-3 text-[#5A89C7]" strokeWidth={2.2} aria-hidden="true" />
-          <span>Study</span>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <PenLine className="w-3 h-3 text-[#2B5B9E]" strokeWidth={2.2} aria-hidden="true" />
-          <span>Work</span>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <FinishFlagIcon className="w-3 h-3 text-[#2B5B9E] dark:text-[#7FA7DB]" />
-          <span>Submission</span>
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <GraduationCap className="w-3.5 h-3.5 text-[#B42323]" strokeWidth={2.2} aria-hidden="true" />
-          <span>Exam</span>
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span
-            className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8]"
-            aria-hidden="true"
-          />
-          <span>General</span>
-        </span>
+        {hasTimetableEvents ? (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#2B5B9E]" aria-hidden="true" />
+              <span>Lecture</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#2E7D5B]" aria-hidden="true" />
+              <span>Tutorial</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rotate-45 rounded-[1px] bg-[#9A7B1C]" aria-hidden="true" />
+              <span>Lectorial</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <HelpCircle className="w-3 h-3 text-[#247BA0]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Q&amp;A / Other</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Eye className="w-3 h-3 text-[#6D4596]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Exam Review</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <GraduationCap className="w-3.5 h-3.5 text-[#B42323]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Exam</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <BookOpen className="w-3 h-3 text-[#5A89C7]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Study</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <PenLine className="w-3 h-3 text-[#2B5B9E]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Work</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <FinishFlagIcon className="w-3 h-3 text-[#2B5B9E] dark:text-[#7FA7DB]" />
+              <span>Submission</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8]"
+                aria-hidden="true"
+              />
+              <span>General</span>
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[3px] bg-[#2B5B9E]" aria-hidden="true" />
+              <span>Class</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <BookOpen className="w-3 h-3 text-[#5A89C7]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Study</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <PenLine className="w-3 h-3 text-[#2B5B9E]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Work</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <FinishFlagIcon className="w-3 h-3 text-[#2B5B9E] dark:text-[#7FA7DB]" />
+              <span>Submission</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <GraduationCap className="w-3.5 h-3.5 text-[#B42323]" strokeWidth={2.2} aria-hidden="true" />
+              <span>Exam</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8]"
+                aria-hidden="true"
+              />
+              <span>General</span>
+            </span>
+          </>
+        )}
       </div>
 
       {/* Event Detail Popover */}

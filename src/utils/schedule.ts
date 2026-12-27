@@ -1674,17 +1674,41 @@ export function extractCourseCodeFromText(text: string): string | null {
 
 export type CalendarEventSymbolKind =
   | 'class'
+  | 'lecture'
+  | 'tutorial'
+  | 'lectorial'
+  | 'qa_other'
+  | 'exam_review'
   | 'study'
   | 'work'
   | 'submission'
   | 'exam'
   | 'general';
 
+export type TimetableActivityKind =
+  | 'lecture'
+  | 'tutorial'
+  | 'lectorial'
+  | 'qa_other'
+  | 'exam_review'
+  | 'exam'
+  | 'study';
+
+export const TIMETABLE_ACTIVITY_COLOR_ID: Record<TimetableActivityKind, string> = {
+  lecture: '9',     // Steel Blue
+  tutorial: '2',    // Sage Green
+  lectorial: '5',   // Warm Amber
+  qa_other: '7',    // Teal / Cyan
+  exam_review: '3', // Muted Plum
+  exam: '11',       // Crimson Red
+  study: '7',       // Lighter Cyan tint
+};
+
 const TIMETABLE_CALENDAR_RE =
   /time\s*edit|\b(timetable|rooster|class\s*schedule|university\s*schedule|lectures|curriculum|canvas|blackboard|brightspace)\b/i;
 
 const CLASS_TITLE_RE =
-  /\b(lecture|seminar|tutorial|colloquium|practicum|workshop|practical|workgroup|working\s+group|coaching|studio|briefing|kick[- ]?off|hoorcollege|werkcollege|instructie)\b/i;
+  /\b(lecture|lectorial|seminar|tutorial|colloquium|practicum|workshop|practical|workgroup|working\s+group|coaching|studio|briefing|kick[- ]?off|hoorcollege|werkcollege|instructie)\b/i;
 
 const PERSONAL_WORK_TITLE_RE =
   /^(?:Work\s*[·:]|Work\s+on\s+)|\b(assignment|homework|hw|pset|problem\s+set|essay|report|deliverable|linkedin|resume|cv|portfolio|internship|job\s+app(?:lication)?)\b/i;
@@ -1693,6 +1717,33 @@ const EXPLICIT_SELF_STUDY_RE = /\b(self[- ]?study|zelfstudie)\b/i;
 
 const STRUCTURED_ACTIVITY_LINE_RE =
   /(?:^|[\n,;|•])\s*[*_]{0,2}(?:activity\s*type|event\s*type|session\s*type|class\s*type|type\s+of\s+activity|activity|type|soort|onderwijsvorm)(?:\s*\([^)\n]*\))?[*_]{0,2}\s*[:=]\s*[*_]{0,2}\s*([^\n;|•]+)/gi;
+
+const ACTIVITY_TOKEN_PATTERN =
+  '(?:exam(?:\\s+(?:chromebook|written|oral|digital|computer|online|practical|paper|resit|retake|re-?sit|re-?exam|review|inspection|inzage|nabespreking|prep|preparation|feedback|q\\s*&\\s*a|session))?(?:\\s*\\([^)]+\\))?|written\\s+exam|oral\\s+exam|digital\\s+exam|chromebook\\s+exam|written\\s+test|interim\\s+test|partial\\s+test|midterm|tentamen|hertentamen|herkansing|toets|resit|retake|re-?sit|re-?exam|reexam|repair|lectorial|lecture|tutorial|practical|practicum|workshop|seminar|colloquium|project|lab|workgroup|working\\s+group|coaching|feedback|presentation|pitch|demo|studio|briefing|kick[- ]?off|self[- ]?study|zelfstudie|q\\s*&\\s*a|other\\s+non[- ]?educational|other\\s+educational|review|inspection|inzage|nabespreking|office\\s+hours?|drop[- ]?in|hoorcollege|werkcollege|instructie)';
+
+const KNOWN_TIMETABLE_ACTIVITY_LINE_RE = new RegExp(
+  `^${ACTIVITY_TOKEN_PATTERN}(?:\\s*[,;/]\\s*${ACTIVITY_TOKEN_PATTERN})*$`,
+  'i'
+);
+
+const BOOKING_ID_LINE_RE = /^(?:id|booking\s*id|event\s*id|ref)\s*[:#]?\s*\d{4,12}$/i;
+
+const NON_ACTIVITY_PREFIX_RE =
+  /^(?:hall|room|location|note|remark|comment|teacher|staff|lecturer|course|code|group|groups|student|students|url|link|id)\s*[:#]/i;
+
+const EXAM_REVIEW_RE =
+  /\b(exam[\s,:/-]+(?:review|inspection|inzage|nabespreking|feedback|debrief|walkthrough)|review[\s,:/-]+(?:exam|test|midterm|final)|inspection|inzage|nabespreking)\b/i;
+
+const QA_OTHER_RE =
+  /\b(q\s*&\s*a|other\s+non[- ]?educational|other\s+educational|office\s+hours?|drop[- ]?in|help\s+session|clinic)\b/i;
+
+const LECTORIAL_RE = /\blectorial\b/i;
+
+const TUTORIAL_RE =
+  /\b(tutorial|practical|practicum|workshop|workgroup|working\s+group|lab|project|coaching|werkcollege|instructie)\b/i;
+
+const LECTURE_RE =
+  /\b(lecture|lectures|seminar|colloquium|hoorcollege|briefing|kick[- ]?off|presentation|pitch|demo|studio)\b/i;
 
 export function isTimetableCalendarEvent(
   ev: Pick<
@@ -1704,27 +1755,138 @@ export function isTimetableCalendarEvent(
   return TIMETABLE_CALENDAR_RE.test(ev.calendarName ?? '');
 }
 
+/**
+ * Strips raw TimeEdit booking ID lines (e.g. "ID 372009") from event descriptions
+ * strictly for cleaner display (call activity extractors on the raw description first).
+ */
+export function stripTimetableBookingIdLines(description?: string): string | undefined {
+  if (!description) return undefined;
+  const kept = description
+    .replace(/\\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !BOOKING_ID_LINE_RE.test(l));
+  return kept.length > 0 ? kept.join('\n') : undefined;
+}
+
 export function extractStructuredCalendarActivity(description?: string): string {
   if (!description) return '';
   const normalized = description.replace(/\\n/g, '\n');
   const plain = stripHtmlToText(normalized);
   if (!plain) return '';
-  const values: string[] = [];
+
+  // 1. Check explicitly labeled lines first (e.g. "Activity type: Exam Chromebook")
+  const labeledValues: string[] = [];
   STRUCTURED_ACTIVITY_LINE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = STRUCTURED_ACTIVITY_LINE_RE.exec(plain)) !== null) {
-    // Trim off any trailing inline field label (e.g. ", Room: Therm 1")
     const rawVal = (match[1] ?? '').split(/,\s*[A-Za-z][A-Za-z\s()]{1,24}\s*[:=]/)[0];
     const val = rawVal.replace(/[*_]{1,2}$/, '').trim();
-    if (val) values.push(val);
+    if (val) labeledValues.push(val);
   }
-  return values.join(' ');
+  if (labeledValues.length > 0) {
+    return labeledValues.join(' ');
+  }
+
+  // 2. Check standalone TimeEdit lines (real format: "Zwaag\nExam Chromebook\nID 372009")
+  const lines = plain
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  for (const line of lines) {
+    if (BOOKING_ID_LINE_RE.test(line) || NON_ACTIVITY_PREFIX_RE.test(line)) continue;
+    if (KNOWN_TIMETABLE_ACTIVITY_LINE_RE.test(line)) {
+      return line;
+    }
+  }
+
+  return '';
+}
+
+function matchTimetableActivityKind(text: string): TimetableActivityKind | null {
+  if (!text) return null;
+  if (EXAM_REVIEW_RE.test(text)) return 'exam_review';
+  if (
+    !EXAM_NON_EXAM_GUARD_RE.test(text) &&
+    (EXAM_TEST_TITLE_RE.test(text) || EXPLICIT_EXAM_TITLE_RE.test(text))
+  ) {
+    return 'exam';
+  }
+  if (EXPLICIT_SELF_STUDY_RE.test(text)) return 'study';
+  if (QA_OTHER_RE.test(text)) return 'qa_other';
+  if (LECTORIAL_RE.test(text)) return 'lectorial';
+  if (TUTORIAL_RE.test(text)) return 'tutorial';
+  if (LECTURE_RE.test(text)) return 'lecture';
+  return null;
+}
+
+function formatDefaultActivityLabel(kind: TimetableActivityKind): string {
+  switch (kind) {
+    case 'exam':
+      return 'Exam';
+    case 'exam_review':
+      return 'Exam Review';
+    case 'qa_other':
+      return 'Q&A / Other';
+    case 'lectorial':
+      return 'Lectorial';
+    case 'tutorial':
+      return 'Tutorial';
+    case 'lecture':
+      return 'Lecture';
+    case 'study':
+      return 'Self-study';
+  }
+}
+
+/**
+ * Classifies a timetable event into its exact TimeEdit measure (Lecture, Tutorial,
+ * Lectorial, Q&A / Other, Exam Review, Exam, or Self-study), prioritizing the
+ * activity line in the event description over words inside the course title.
+ */
+export function classifyTimetableActivity(
+  ev: Pick<CalendarEventItem, 'title' | 'description'>
+): { kind: TimetableActivityKind | null; label: string; rawActivity: string; isRetake: boolean } {
+  const rawTitle = ev.title.trim();
+  const rawActivity = extractStructuredCalendarActivity(ev.description);
+
+  if (rawActivity) {
+    const fromActivity = matchTimetableActivityKind(rawActivity);
+    if (fromActivity) {
+      return {
+        kind: fromActivity,
+        label: rawActivity,
+        rawActivity,
+        isRetake:
+          fromActivity === 'exam' &&
+          (RETAKE_EXAM_RE.test(rawActivity) || RETAKE_EXAM_RE.test(rawTitle)),
+      };
+    }
+  }
+
+  const fromTitle = matchTimetableActivityKind(rawTitle);
+  if (fromTitle) {
+    return {
+      kind: fromTitle,
+      label: rawActivity || formatDefaultActivityLabel(fromTitle),
+      rawActivity,
+      isRetake: fromTitle === 'exam' && RETAKE_EXAM_RE.test(rawTitle),
+    };
+  }
+
+  return {
+    kind: null,
+    label: rawActivity || 'Class',
+    rawActivity,
+    isRetake: false,
+  };
 }
 
 /**
  * Single source of truth for deciding whether a calendar event is an Exam
- * (and whether it is a Retake), prioritizing TimeEdit's "Activity type:" field
- * when present so "Exam Chromebook" / "Exam Written" match while "Exam review" does not.
+ * (and whether it is a Retake), prioritizing TimeEdit's activity line in the
+ * description so "Exam Chromebook" / "Exam Written" match while "Exam Review" does not.
  */
 export function classifyCalendarEventExam(
   ev: Pick<
@@ -1740,27 +1902,19 @@ export function classifyCalendarEventExam(
   >
 ): { isExam: boolean; isRetake: boolean; activityType: string } {
   const rawTitle = ev.title.trim();
-  const activityType = extractStructuredCalendarActivity(ev.description);
+  const activity = classifyTimetableActivity(ev);
   const isTimetable = isTimetableCalendarEvent(ev);
 
-  if (activityType) {
-    if (EXAM_NON_EXAM_GUARD_RE.test(activityType)) {
-      return { isExam: false, isRetake: false, activityType };
-    }
-    if (
-      EXAM_TEST_TITLE_RE.test(activityType) ||
-      EXPLICIT_EXAM_TITLE_RE.test(activityType)
-    ) {
+  if (activity.rawActivity) {
+    if (activity.kind === 'exam') {
       return {
         isExam: true,
-        isRetake: RETAKE_EXAM_RE.test(activityType) || RETAKE_EXAM_RE.test(rawTitle),
-        activityType,
+        isRetake: activity.isRetake,
+        activityType: activity.rawActivity,
       };
     }
-    // When a timetable feed specifies a non-exam Activity type (e.g. Lecture,
-    // Tutorial, Practical, Project, Self-study), trust it over course title words.
-    if (isTimetable) {
-      return { isExam: false, isRetake: false, activityType };
+    if (isTimetable || activity.kind === 'exam_review') {
+      return { isExam: false, isRetake: false, activityType: activity.rawActivity };
     }
   }
 
@@ -1769,7 +1923,7 @@ export function classifyCalendarEventExam(
     /^exam\s*prep\b/i.test(rawTitle) ||
     EXAM_NON_EXAM_GUARD_RE.test(rawTitle)
   ) {
-    return { isExam: false, isRetake: false, activityType };
+    return { isExam: false, isRetake: false, activityType: activity.rawActivity };
   }
 
   const isExam =
@@ -1780,7 +1934,7 @@ export function classifyCalendarEventExam(
   return {
     isExam,
     isRetake: isExam ? RETAKE_EXAM_RE.test(rawTitle) : false,
-    activityType,
+    activityType: activity.rawActivity,
   };
 }
 
@@ -1818,15 +1972,23 @@ export function getCalendarEventSymbolKind(
 
   const isLegacyWork = /^Work\s*[·:]/i.test(ev.title);
   const isLegacyStudy = /^Study\s*[·:]/i.test(ev.title);
-  const activityType = extractStructuredCalendarActivity(ev.description);
+  const activity = classifyTimetableActivity(ev);
   const isExplicitSelfStudy =
     EXPLICIT_SELF_STUDY_RE.test(ev.title) ||
-    EXPLICIT_SELF_STUDY_RE.test(activityType);
+    EXPLICIT_SELF_STUDY_RE.test(activity.rawActivity);
 
-  // Scheduled university timetable events (e.g. TimeEdit) are Classes by default,
-  // except explicit exams, submissions, and self-study sessions.
+  // Scheduled university timetable events (e.g. TimeEdit) split by their exact
+  // activity measure: Exam, Exam Review, Q&A/Other, Lectorial, Tutorial, Lecture, Study.
   if (isTimetableCalendarEvent(ev) && !isLegacyWork && !isLegacyStudy) {
-    if (isExplicitSelfStudy && ev.workType === 'study') return 'study';
+    if (activity.kind === 'exam') return 'exam';
+    if (activity.kind === 'exam_review') return 'exam_review';
+    if (activity.kind === 'study' || (isExplicitSelfStudy && ev.workType === 'study')) {
+      return 'study';
+    }
+    if (activity.kind === 'qa_other') return 'qa_other';
+    if (activity.kind === 'lectorial') return 'lectorial';
+    if (activity.kind === 'tutorial') return 'tutorial';
+    if (activity.kind === 'lecture') return 'lecture';
     return 'class';
   }
 
@@ -1898,20 +2060,17 @@ export function autoColorizeCalendarEvents(
 
     if (isAcademic) {
       let workType: StudyWorkType;
+      let timetableKind: TimetableActivityKind | null = null;
       if (ev.workType) {
         workType = ev.workType;
       } else if (isTimetable) {
-        const examInfo = classifyCalendarEventExam(ev);
-        if (examInfo.isExam) {
+        const activityInfo = classifyTimetableActivity(ev);
+        timetableKind = activityInfo.kind;
+        if (activityInfo.kind === 'exam') {
           workType = 'test';
-        } else if (
-          EXPLICIT_SELF_STUDY_RE.test(titleText) ||
-          EXPLICIT_SELF_STUDY_RE.test(examInfo.activityType)
-        ) {
+        } else if (activityInfo.kind === 'study') {
           workType = 'study';
         } else {
-          // Regular scheduled TimeEdit classes default to non-study solid styling
-          // and map to the Class square in getCalendarEventSymbolKind.
           workType = 'assignment';
         }
       } else {
@@ -1919,7 +2078,11 @@ export function autoColorizeCalendarEvents(
       }
 
       let colorId: string;
-      if (matched) {
+      if (isTimetable && !ev.workType) {
+        colorId = timetableKind
+          ? TIMETABLE_ACTIVITY_COLOR_ID[timetableKind]
+          : '1'; // Soft slate-indigo fallback for uncategorized TimeEdit classes
+      } else if (matched) {
         colorId = resolveStudyBlockColorId(workType, matched.subject, matched.module);
       } else if (courseCode) {
         const syntheticSubject: AcademicSubject = {
