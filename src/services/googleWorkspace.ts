@@ -34,6 +34,15 @@ interface GoogleCalendarEventRaw {
   extendedProperties?: { private?: Record<string, string> };
 }
 
+interface GoogleCalendarListEntryRaw {
+  id: string;
+  summary?: string;
+  summaryOverride?: string;
+  primary?: boolean;
+  selected?: boolean;
+  accessRole?: 'freeBusyReader' | 'reader' | 'writer' | 'owner';
+}
+
 interface GoogleTaskListRaw {
   id: string;
   title: string;
@@ -63,6 +72,33 @@ function parseWorkTypeProp(value?: string): StudyWorkType | undefined {
     : undefined;
 }
 
+async function fetchSelectedGoogleCalendars(
+  accessToken: string
+): Promise<GoogleCalendarListEntryRaw[]> {
+  const res = await fetch(
+    'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100&minAccessRole=freeBusyReader',
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    // Graceful fallback if token lacks calendarlist.readonly scope
+    return [{ id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' }];
+  }
+
+  const data = (await res.json()) as { items?: GoogleCalendarListEntryRaw[] };
+  const items = data.items ?? [];
+  const selected = items.filter((cal) => cal.primary || cal.selected !== false);
+  if (selected.length === 0) {
+    return [{ id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' }];
+  }
+  return selected;
+}
+
 export async function fetchGoogleCalendarEvents(
   accessToken: string,
   range?: { timeMin: string; timeMax: string }
@@ -82,58 +118,107 @@ export async function fetchGoogleCalendarEvents(
     maxResults: '2500',
   });
 
-  const res = await fetch(
-    `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
+  const calendars = await fetchSelectedGoogleCalendars(accessToken);
+
+  const settled = await Promise.allSettled(
+    calendars.map(async (cal) => {
+      const targetId = cal.primary ? 'primary' : cal.id;
+      const res = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+          targetId
+        )}/events?${params.toString()}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (res.status === 401) {
+        throw new GoogleApiAuthError();
+      }
+      if (!res.ok) {
+        throw new Error(`Google Calendar "${cal.summary ?? targetId}" returned ${res.status}.`);
+      }
+
+      const data = (await res.json()) as { items?: GoogleCalendarEventRaw[] };
+      const items = (data.items ?? []).filter((ev) => ev.status !== 'cancelled');
+      const isReadOnlyCalendar =
+        cal.accessRole === 'reader' || cal.accessRole === 'freeBusyReader';
+      const calendarName = cal.summaryOverride || cal.summary || undefined;
+
+      return items.map((ev): CalendarEventItem => {
+        const isAllDay = Boolean(ev.start?.date && !ev.start?.dateTime);
+        const start = ev.start?.dateTime ?? ev.start?.date ?? '';
+        const end = ev.end?.dateTime ?? ev.end?.date ?? start;
+        const priv = ev.extendedProperties?.private;
+        const isReminder =
+          priv?.cadenceKind === 'daily_reminder' ||
+          (!isAllDay && Boolean(start) && start === end);
+        const workType = parseWorkTypeProp(priv?.cadenceWorkType);
+        const linkedTaskId = priv?.cadenceLinkedTaskId;
+        const rrule = ev.recurrence?.[0];
+        return {
+          id: ev.id,
+          title: ev.summary || '(Untitled event)',
+          start,
+          end,
+          isAllDay,
+          isReminder,
+          location: ev.location,
+          description: ev.description,
+          colorId: ev.colorId,
+          workType,
+          linkedTaskId,
+          recurrenceRule: rrule,
+          recurrenceSummary: rrule
+            ? formatRRuleHuman(rrule, start.slice(0, 10))
+            : ev.recurringEventId
+            ? 'Recurring event'
+            : undefined,
+          isRecurringInstance: Boolean(ev.recurringEventId),
+          source: 'google',
+          calendarId: targetId,
+          calendarName,
+          isReadOnlyCalendar,
+          htmlLink: ev.htmlLink,
+          hangoutLink: ev.hangoutLink,
+        };
+      });
+    })
   );
 
-  if (res.status === 401) {
-    throw new GoogleApiAuthError();
-  }
-  if (!res.ok) {
-    throw new Error(`Google Calendar returned ${res.status}.`);
+  const authFailure = settled.find(
+    (r): r is PromiseRejectedResult =>
+      r.status === 'rejected' && r.reason instanceof GoogleApiAuthError
+  );
+  if (authFailure) {
+    throw authFailure.reason;
   }
 
-  const data = (await res.json()) as { items?: GoogleCalendarEventRaw[] };
-  const items = (data.items ?? []).filter((ev) => ev.status !== 'cancelled');
+  const allEvents: CalendarEventItem[] = [];
+  const seenKeys = new Set<string>();
+  let anySuccess = false;
 
-  return items.map((ev) => {
-    const isAllDay = Boolean(ev.start?.date && !ev.start?.dateTime);
-    const start = ev.start?.dateTime ?? ev.start?.date ?? '';
-    const end = ev.end?.dateTime ?? ev.end?.date ?? start;
-    const priv = ev.extendedProperties?.private;
-    const isReminder =
-      priv?.cadenceKind === 'daily_reminder' ||
-      (!isAllDay && Boolean(start) && start === end);
-    const workType = parseWorkTypeProp(priv?.cadenceWorkType);
-    const linkedTaskId = priv?.cadenceLinkedTaskId;
-    const rrule = ev.recurrence?.[0];
-    return {
-      id: ev.id,
-      title: ev.summary || '(Untitled event)',
-      start,
-      end,
-      isAllDay,
-      isReminder,
-      location: ev.location,
-      description: ev.description,
-      colorId: ev.colorId,
-      workType,
-      linkedTaskId,
-      recurrenceRule: rrule,
-      recurrenceSummary: rrule
-        ? formatRRuleHuman(rrule, start.slice(0, 10))
-        : ev.recurringEventId
-        ? 'Recurring event'
-        : undefined,
-      isRecurringInstance: Boolean(ev.recurringEventId),
-      source: 'google',
-      htmlLink: ev.htmlLink,
-      hangoutLink: ev.hangoutLink,
-    };
-  });
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      anySuccess = true;
+      for (const ev of res.value) {
+        const dedupeKey = `${ev.calendarId ?? 'primary'}:${ev.id}:${ev.start}`;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+        allEvents.push(ev);
+      }
+    }
+  }
+
+  if (!anySuccess && settled.length > 0) {
+    const firstErr = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    throw firstErr?.reason instanceof Error
+      ? firstErr.reason
+      : new Error('Unable to fetch Google Calendar events.');
+  }
+
+  allEvents.sort((a, b) => a.start.localeCompare(b.start));
+  return allEvents;
 }
 
 export async function createGoogleCalendarEvent(
@@ -264,12 +349,13 @@ export async function createGoogleCalendarEvent(
 
 export async function deleteGoogleCalendarEvent(
   accessToken: string,
-  eventId: string
+  eventId: string,
+  calendarId = 'primary'
 ): Promise<void> {
   const res = await fetch(
-    `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(
-      eventId
-    )}`,
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      calendarId
+    )}/events/${encodeURIComponent(eventId)}`,
     {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },

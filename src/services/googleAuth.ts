@@ -8,10 +8,11 @@ import { auth } from './firebase';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/tasks',
 ];
 
-const TOKEN_STORAGE_KEY = 'cadence-gws-token-v1';
+const TOKEN_STORAGE_KEY = 'cadence-gws-token-v2';
 const TOKEN_TTL_MS = 55 * 60 * 1000; // Google OAuth access tokens typically live ~60 min
 
 interface StoredToken {

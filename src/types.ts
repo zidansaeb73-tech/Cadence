@@ -41,6 +41,9 @@ export interface CalendarEventItem {
   recurrenceSummary?: string;
   isRecurringInstance?: boolean;
   source: 'google' | 'preview';
+  calendarId?: string;
+  calendarName?: string;
+  isReadOnlyCalendar?: boolean;
   htmlLink?: string;
   hangoutLink?: string;
 }

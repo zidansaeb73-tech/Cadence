@@ -1728,7 +1728,7 @@ export default function App() {
       ) {
         const ev = confirmed.targetEvent;
         if (ev.source === 'google' && token) {
-          await deleteGoogleCalendarEvent(token, ev.id);
+          await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
         }
         setEvents((prev) => prev.filter((item) => item.id !== ev.id));
       } else if (confirmed.type === 'toggle_task' && confirmed.targetTask) {

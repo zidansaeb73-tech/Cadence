@@ -907,11 +907,32 @@ export function CalendarOverview({
 
   const eventsByDateKey = useMemo(() => {
     const map = new Map<string, CalendarEventItem[]>();
-    for (const ev of [...visibleEvents, ...submissionScheduleEvents]) {
-      const key = toLocalDateKey(ev.start);
-      const list = map.get(key) ?? [];
+    const addToKey = (dateKey: string, ev: CalendarEventItem) => {
+      const list = map.get(dateKey) ?? [];
       list.push(ev);
-      map.set(key, list);
+      map.set(dateKey, list);
+    };
+    for (const ev of [...visibleEvents, ...submissionScheduleEvents]) {
+      const startKey = toLocalDateKey(ev.start);
+      if (
+        ev.isAllDay &&
+        /^\d{4}-\d{2}-\d{2}$/.test(ev.start) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(ev.end) &&
+        ev.end > ev.start
+      ) {
+        const [sy, sm, sd] = ev.start.split('-').map(Number);
+        const [ey, em, ed] = ev.end.split('-').map(Number);
+        const cursor = new Date(sy, sm - 1, sd, 12, 0, 0);
+        const endDate = new Date(ey, em - 1, ed, 12, 0, 0);
+        let guard = 0;
+        while (cursor < endDate && guard < 60) {
+          addToKey(toLocalDateKey(cursor), ev);
+          cursor.setDate(cursor.getDate() + 1);
+          guard += 1;
+        }
+      } else {
+        addToKey(startKey, ev);
+      }
     }
     return map;
   }, [visibleEvents, submissionScheduleEvents]);
@@ -1305,7 +1326,7 @@ export function CalendarOverview({
                       reminderEvents.length > 0 ||
                       dailyTasks.length > 0) && (
                       <div className="mt-1.5 space-y-1" data-testid={`day-reminders-${key}`}>
-                        {allDayEvents.slice(0, 2).map((ev) => (
+                        {allDayEvents.slice(0, 3).map((ev) => (
                           <button
                             key={ev.id}
                             type="button"
@@ -1818,7 +1839,8 @@ export function CalendarOverview({
               )}
             </div>
 
-            {!selectedEvent.id.startsWith('submission-ev-') && (
+            {!selectedEvent.id.startsWith('submission-ev-') &&
+              !selectedEvent.isReadOnlyCalendar && (
               <button
                 type="button"
                 onClick={() => {
