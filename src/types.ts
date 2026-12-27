@@ -137,6 +137,7 @@ export interface PendingConfirmation {
     | 'study_task'
     | 'daily_task'
     | 'general';
+  initialCategoryLocked?: boolean;
   includeCalendar?: boolean;
   includeTask?: boolean;
   calendarDraft?: {

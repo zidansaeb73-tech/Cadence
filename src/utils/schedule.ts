@@ -673,6 +673,61 @@ export function inferEventContext(
   };
 }
 
+export interface DraftClassification {
+  category: ChecklistCategory;
+  isStudy: boolean;
+  workType: 'study' | 'assignment' | undefined;
+  subjectId: string | undefined;
+  matchedSubject: AcademicSubject | undefined;
+  matchedModule: AcademicModule | undefined;
+  colorId: string;
+}
+
+/**
+ * Single source of truth for classifying calendar/to-do drafts across
+ * quick-create popovers, modals, and checklists.
+ */
+export function resolveDraftClassification(
+  text: string,
+  modules: AcademicModule[],
+  options?: {
+    forcedCategory?: ChecklistCategory;
+    forcedWorkType?: StudyWorkType;
+    explicitSubjectId?: string;
+  }
+): DraftClassification {
+  const ctx = inferEventContext(
+    text,
+    modules,
+    options?.explicitSubjectId,
+    options?.forcedCategory
+  );
+  const isStudy = ctx.category === 'study_uni';
+  const rawWorkType = isStudy
+    ? options?.forcedWorkType ?? ctx.workType ?? inferWorkTypeFromText(text)
+    : undefined;
+  const workType: 'study' | 'assignment' | undefined =
+    isStudy && rawWorkType
+      ? rawWorkType === 'assignment'
+        ? 'assignment'
+        : 'study'
+      : undefined;
+  const colorId =
+    isStudy && workType
+      ? resolveStudyBlockColorId(workType, ctx.matchedSubject, ctx.matchedModule)
+      : GENERAL_EVENT_COLOR_ID;
+
+  return {
+    category: ctx.category,
+    isStudy,
+    workType,
+    subjectId: isStudy ? ctx.matchedSubject?.id : undefined,
+    matchedSubject: ctx.matchedSubject,
+    matchedModule: ctx.matchedModule,
+    colorId,
+  };
+}
+
 export function formatWorkTypeLabel(workType: StudyWorkType): string {
   if (workType === 'test') return 'Exam';
   if (workType === 'submission') return 'Submit';

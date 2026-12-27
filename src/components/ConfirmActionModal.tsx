@@ -42,7 +42,6 @@ export function ConfirmActionModal({
   const [categoryLocked, setCategoryLocked] = useState(false);
   const [workTypeLocked, setWorkTypeLocked] = useState(false);
   const [hasExplicitSlot, setHasExplicitSlot] = useState(false);
-  const [canIncludeTask, setCanIncludeTask] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -53,10 +52,10 @@ export function ConfirmActionModal({
         pending?.calendarDraft?.startTime && pending?.calendarDraft?.endTime
       )
     );
-    setCanIncludeTask(Boolean(pending?.includeTask && pending?.taskDraft));
     const ctx = pending?.lockedContext ?? 'general';
     setCategoryLocked(
-      ctx === 'assignment' ||
+      Boolean(pending?.initialCategoryLocked) ||
+        ctx === 'assignment' ||
         ctx === 'exam_prep' ||
         ctx === 'study_task' ||
         ctx === 'daily_task' ||
@@ -107,7 +106,7 @@ export function ConfirmActionModal({
   const includeTask =
     isStudyTaskLocked || isDailyTaskLocked
       ? false
-      : !isDailyLife && canIncludeTask && Boolean(task)
+      : !isDailyLife && Boolean(task)
       ? true
       : Boolean(draft.includeTask && task);
   const includeCalendar =
@@ -183,7 +182,7 @@ export function ConfirmActionModal({
       includeTask:
         isStudyTaskLocked || isDailyTaskLocked
           ? false
-          : isStudy && canIncludeTask && task
+          : isStudy && task
           ? true
           : draft.includeTask,
       calendarDraft: {
@@ -240,13 +239,13 @@ export function ConfirmActionModal({
     setDraft({
       ...draft,
       includeCalendar: isStudy ? true : draft.includeCalendar,
-      includeTask: isStudy && canIncludeTask && task ? true : draft.includeTask,
+      includeTask: isStudy && task ? true : draft.includeTask,
       calendarDraft: {
         ...cal,
         date: clearAutoTimingForStudy && cal.isReminder ? '' : cal.date,
         startTime: clearAutoTimingForStudy ? '' : cal.startTime,
         endTime: clearAutoTimingForStudy ? '' : cal.endTime,
-        isReminder: isStudy ? false : true,
+        isReminder: isStudy ? false : !hasExplicitSlot,
         workType: nextWorkType,
         subjectId: isStudy ? ctx.matchedSubject?.id : undefined,
         colorId: nextColorId,

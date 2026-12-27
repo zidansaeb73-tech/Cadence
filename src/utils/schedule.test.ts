@@ -1617,3 +1617,49 @@ test('inferEventContext keeps fitness and hobby classes as General daily_life ev
   assert.equal(uniCtx.category, 'study_uni');
 });
 
+test('resolveDraftClassification honors forced category, workType, and subject matching', async () => {
+  const { resolveDraftClassification, GENERAL_EVENT_COLOR_ID } = await import('./schedule');
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-cs', code: 'CS 301', name: 'Algorithms', ecs: 5, colorId: '7' },
+      ],
+    },
+  ];
+
+  // Auto-detects study/assignment + subject color
+  const autoWork = resolveDraftClassification('CS 301 Lab 4 assignment', modules);
+  assert.equal(autoWork.category, 'study_uni');
+  assert.equal(autoWork.isStudy, true);
+  assert.equal(autoWork.workType, 'assignment');
+  assert.equal(autoWork.subjectId, 'sub-cs');
+  assert.equal(autoWork.colorId, '7');
+
+  // Explicit Daily Uni Life override wins even with academic words
+  const forcedDaily = resolveDraftClassification('Study group dinner', modules, {
+    forcedCategory: 'daily_life',
+  });
+  assert.equal(forcedDaily.category, 'daily_life');
+  assert.equal(forcedDaily.isStudy, false);
+  assert.equal(forcedDaily.workType, undefined);
+  assert.equal(forcedDaily.subjectId, undefined);
+  assert.equal(forcedDaily.colorId, GENERAL_EVENT_COLOR_ID);
+
+  // Explicit Study & Work override wins even for generic title + forced symbol
+  const forcedStudy = resolveDraftClassification('Focus block', modules, {
+    forcedCategory: 'study_uni',
+    forcedWorkType: 'assignment',
+  });
+  assert.equal(forcedStudy.category, 'study_uni');
+  assert.equal(forcedStudy.isStudy, true);
+  assert.equal(forcedStudy.workType, 'assignment');
+
+  // Exam/submission work types normalize cleanly to study/assignment
+  const normalizedExam = resolveDraftClassification('CS 301 midterm exam prep', modules);
+  assert.equal(normalizedExam.workType, 'study');
+  assert.equal(normalizedExam.colorId, '7');
+});

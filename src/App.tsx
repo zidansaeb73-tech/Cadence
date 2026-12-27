@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { CalendarOverview } from './components/CalendarOverview';
+import {
+  CalendarOverview,
+  type CalendarNewEventPrefill,
+  type ExternalDraftPreview,
+  type QuickCalendarBlockDraft,
+} from './components/CalendarOverview';
 import { CanvasAssignments } from './components/CanvasAssignments';
 import {
   CanvasImportPage,
@@ -80,6 +85,7 @@ import {
   inferWorkTypeFromText,
   matchSubjectInModules,
   mergeCalendarAndStoredExams,
+  resolveDraftClassification,
   resolveStudyBlockColorId,
   sortAssignmentsByDue,
   sortExamsByDate,
@@ -1209,40 +1215,47 @@ export default function App() {
     });
   };
 
-  // Manual Calendar "+ Add Event" or hour-slot click -> Merged Calendar + To-Do Pop-Up
-  const handleOpenManualNewEvent = (prefill?: {
-    date?: string;
-    startTime?: string;
-    endTime?: string;
-  }) => {
+  // Manual Calendar "+ Add Event", slot click, or popover "More options"
+  const handleOpenManualNewEvent = (prefill?: CalendarNewEventPrefill) => {
     const today = getTodayDateString();
     const dateVal = prefill?.date ?? today;
     const hasExplicitSlot = Boolean(prefill?.startTime && prefill?.endTime);
+    const titleVal = prefill?.title ?? '';
+    const cls = resolveDraftClassification(titleVal, modules, {
+      forcedCategory: prefill?.categoryLocked ? prefill.category : undefined,
+      forcedWorkType: prefill?.workTypeLocked ? prefill.workType : undefined,
+    });
+    const includeTask = cls.isStudy ? true : prefill?.includeTask ?? true;
     setPendingConfirmation({
       type: 'create_combined',
       title: 'Add to Cadence',
       description: '',
       confirmLabel: 'Save',
       lockedContext: 'general',
+      initialCategoryLocked: Boolean(prefill?.categoryLocked),
       includeCalendar: true,
-      includeTask: true,
+      includeTask,
       calendarDraft: {
-        title: '',
+        title: titleVal,
         date: dateVal,
         startTime: prefill?.startTime ?? '',
         endTime: prefill?.endTime ?? '',
         isAllDay: false,
-        isReminder: !hasExplicitSlot,
+        isReminder: cls.isStudy ? false : !hasExplicitSlot,
         location: '',
         description: '',
         recurrenceFrequency: 'none',
-        colorId: GENERAL_EVENT_COLOR_ID,
+        colorId: cls.colorId,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
       taskDraft: {
-        title: '',
+        title: titleVal,
         notes: '',
         dueDate: dateVal,
-        category: 'daily_life',
+        category: cls.category,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
     });
   };
@@ -1261,33 +1274,20 @@ export default function App() {
     });
   };
 
-  // Unified To-Do Quick-Add: automatically classifies Daily Uni Life vs Studying & Uni
+  // Unified To-Do Quick-Add: automatically classifies Daily Uni Life vs Study & Work
   const handleAddChecklistTask = (
     category: ChecklistCategory,
     title: string
   ) => {
-    const ctx = inferEventContext(title, modules);
-    const isStudy = category === 'study_uni';
-    const rawInferred = isStudy
-      ? ctx.workType ?? inferWorkTypeFromText(title)
-      : undefined;
-    const resolvedWorkType =
-      isStudy && rawInferred
-        ? rawInferred === 'assignment'
-          ? 'assignment'
-          : 'study'
-        : undefined;
-    const resolvedSubjectId = isStudy ? ctx.matchedSubject?.id : undefined;
-    const dateVal = isStudy ? '' : getTodayDateString();
-    const colorId =
-      isStudy && resolvedWorkType
-        ? resolveStudyBlockColorId(resolvedWorkType, ctx.matchedSubject, ctx.matchedModule)
-        : GENERAL_EVENT_COLOR_ID;
+    const cls = resolveDraftClassification(title, modules, {
+      forcedCategory: category,
+    });
+    const dateVal = cls.isStudy ? '' : getTodayDateString();
 
     setPendingConfirmation({
       type: 'create_combined',
-      title: isStudy
-        ? resolvedWorkType === 'assignment'
+      title: cls.isStudy
+        ? cls.workType === 'assignment'
           ? 'Add Work Session'
           : 'Add Study Session'
         : 'Add Daily Task',
@@ -1302,21 +1302,21 @@ export default function App() {
         startTime: '',
         endTime: '',
         isAllDay: false,
-        isReminder: !isStudy,
+        isReminder: !cls.isStudy,
         location: '',
         description: '',
         recurrenceFrequency: 'none',
-        colorId,
-        workType: resolvedWorkType,
-        subjectId: resolvedSubjectId,
+        colorId: cls.colorId,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
       taskDraft: {
         title,
         notes: '',
         dueDate: dateVal,
-        category,
-        workType: resolvedWorkType,
-        subjectId: resolvedSubjectId,
+        category: cls.category,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
     });
   };
@@ -1326,25 +1326,10 @@ export default function App() {
     handleAddChecklistTask(ctx.category, title);
   };
 
-  // Top big bar entry: opens decision modal where user picks Both / Task only / Calendar only
+  // Top big bar entry: opens decision modal (Study & Work always saves to both Calendar & To-Do)
   const handleQuickBarSubmit = (text: string) => {
-    const ctx = inferEventContext(text, modules);
-    const isStudy = ctx.category === 'study_uni';
-    const rawInferred = isStudy
-      ? ctx.workType ?? inferWorkTypeFromText(text)
-      : undefined;
-    const resolvedWorkType =
-      isStudy && rawInferred
-        ? rawInferred === 'assignment'
-          ? 'assignment'
-          : 'study'
-        : undefined;
-    const resolvedSubjectId = isStudy ? ctx.matchedSubject?.id : undefined;
-    const dateVal = isStudy ? '' : getTodayDateString();
-    const colorId =
-      isStudy && resolvedWorkType
-        ? resolveStudyBlockColorId(resolvedWorkType, ctx.matchedSubject, ctx.matchedModule)
-        : GENERAL_EVENT_COLOR_ID;
+    const cls = resolveDraftClassification(text, modules);
+    const dateVal = cls.isStudy ? '' : getTodayDateString();
 
     setPendingConfirmation({
       type: 'create_combined',
@@ -1360,21 +1345,21 @@ export default function App() {
         startTime: '',
         endTime: '',
         isAllDay: false,
-        isReminder: !isStudy,
+        isReminder: !cls.isStudy,
         location: '',
         description: '',
         recurrenceFrequency: 'none',
-        colorId,
-        workType: resolvedWorkType,
-        subjectId: resolvedSubjectId,
+        colorId: cls.colorId,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
       taskDraft: {
         title: text,
         notes: '',
         dueDate: dateVal,
-        category: ctx.category,
-        workType: resolvedWorkType,
-        subjectId: resolvedSubjectId,
+        category: cls.category,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
       },
     });
   };
@@ -1789,6 +1774,70 @@ export default function App() {
     }
   };
 
+  const handleQuickSaveCalendarBlock = async (draft: QuickCalendarBlockDraft) => {
+    const cleanTitle = draft.title.trim();
+    if (!cleanTitle) return;
+    const cls = resolveDraftClassification(cleanTitle, modules, {
+      forcedCategory: draft.category,
+      forcedWorkType: draft.workType,
+    });
+    const includeTask = cls.isStudy ? true : Boolean(draft.includeTask);
+
+    await handleExecuteConfirmation({
+      type: 'create_combined',
+      title: 'Add to Cadence',
+      description: '',
+      confirmLabel: 'Save',
+      lockedContext: 'general',
+      includeCalendar: true,
+      includeTask,
+      calendarDraft: {
+        title: cleanTitle,
+        date: draft.date,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+        isAllDay: false,
+        isReminder: false,
+        location: '',
+        description: '',
+        recurrenceFrequency: 'none',
+        colorId: cls.colorId,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
+      },
+      taskDraft: {
+        title: cleanTitle,
+        notes: '',
+        dueDate: draft.date,
+        category: cls.category,
+        workType: cls.workType,
+        subjectId: cls.subjectId,
+      },
+    });
+  };
+
+  const externalDraftPreview = useMemo<ExternalDraftPreview | null>(() => {
+    if (
+      !pendingConfirmation ||
+      pendingConfirmation.type !== 'create_combined' ||
+      pendingConfirmation.includeCalendar === false
+    ) {
+      return null;
+    }
+    const cal = pendingConfirmation.calendarDraft;
+    if (!cal?.date || !cal.startTime || !cal.endTime) {
+      return null;
+    }
+    return {
+      title: cal.title,
+      date: cal.date,
+      startTime: cal.startTime,
+      endTime: cal.endTime,
+      colorId: cal.colorId,
+      workType: cal.workType,
+    };
+  }, [pendingConfirmation]);
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#F7F7F6] dark:bg-[#0C0E13] text-[#18181B] dark:text-[#F4F4F5]">
       <TopBar
@@ -1835,9 +1884,11 @@ export default function App() {
                   todayKey={todayKey}
                   isLoading={isLoadingCalendar}
                   isConnected={isGoogleConnected}
+                  externalDraftPreview={externalDraftPreview}
                   onRefresh={handleRefreshCalendar}
                   onRangeChange={handleRefreshCalendar}
                   onOpenNewEvent={handleOpenManualNewEvent}
+                  onQuickSaveEvent={handleQuickSaveCalendarBlock}
                   onRequestDeleteEvent={handleRequestDeleteEvent}
                 />
               </div>
