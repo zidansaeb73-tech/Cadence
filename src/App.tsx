@@ -604,11 +604,14 @@ export default function App() {
       const targetRange = range ?? activeRangeRef.current;
 
       try {
-        const [calEvents, listIds] = await Promise.all([
+        const [calResult, listIds] = await Promise.all([
           fetchGoogleCalendarEvents(token, targetRange),
           ensureDualGoogleTaskLists(token),
         ]);
-        setEvents(calEvents);
+        setEvents(calResult.events);
+        if (calResult.warning) {
+          setWorkspaceError(calResult.warning);
+        }
         setTaskListIds(listIds);
         const googleTasks = await fetchGoogleTasks(token, listIds);
         setTasks(googleTasks);

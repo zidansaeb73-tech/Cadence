@@ -72,11 +72,16 @@ function parseWorkTypeProp(value?: string): StudyWorkType | undefined {
     : undefined;
 }
 
+export interface FetchCalendarEventsResult {
+  events: CalendarEventItem[];
+  warning?: string;
+}
+
 async function fetchSelectedGoogleCalendars(
   accessToken: string
-): Promise<GoogleCalendarListEntryRaw[]> {
+): Promise<{ calendars: GoogleCalendarListEntryRaw[]; warning?: string }> {
   const res = await fetch(
-    'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100&minAccessRole=freeBusyReader',
+    'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100',
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -86,23 +91,36 @@ async function fetchSelectedGoogleCalendars(
     throw new GoogleApiAuthError();
   }
   if (!res.ok) {
-    // Graceful fallback if token lacks calendarlist.readonly scope
-    return [{ id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' }];
+    const errText = await res.text().catch(() => '');
+    const hint =
+      res.status === 403
+        ? 'Google did not grant permission to list your other calendars (like TimeEdit). Click Sign out, then Sign in with Google and check all permission boxes.'
+        : `Could not list secondary Google Calendars (${res.status}).${errText ? ` ${errText.slice(0, 140)}` : ''}`;
+    return {
+      calendars: [
+        { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' },
+      ],
+      warning: hint,
+    };
   }
 
   const data = (await res.json()) as { items?: GoogleCalendarListEntryRaw[] };
   const items = data.items ?? [];
   const selected = items.filter((cal) => cal.primary || cal.selected !== false);
   if (selected.length === 0) {
-    return [{ id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' }];
+    return {
+      calendars: [
+        { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' },
+      ],
+    };
   }
-  return selected;
+  return { calendars: selected };
 }
 
 export async function fetchGoogleCalendarEvents(
   accessToken: string,
   range?: { timeMin: string; timeMax: string }
-): Promise<CalendarEventItem[]> {
+): Promise<FetchCalendarEventsResult> {
   const now = new Date();
   const weekStart = getWeekDates(now)[0];
   weekStart.setHours(0, 0, 0, 0);
@@ -118,7 +136,7 @@ export async function fetchGoogleCalendarEvents(
     maxResults: '2500',
   });
 
-  const calendars = await fetchSelectedGoogleCalendars(accessToken);
+  const { calendars, warning: listWarning } = await fetchSelectedGoogleCalendars(accessToken);
 
   const settled = await Promise.allSettled(
     calendars.map(async (cal) => {
@@ -196,6 +214,8 @@ export async function fetchGoogleCalendarEvents(
 
   const allEvents: CalendarEventItem[] = [];
   const seenKeys = new Set<string>();
+  const failedWarnings: string[] = [];
+  if (listWarning) failedWarnings.push(listWarning);
   let anySuccess = false;
 
   for (const res of settled) {
@@ -207,6 +227,8 @@ export async function fetchGoogleCalendarEvents(
         seenKeys.add(dedupeKey);
         allEvents.push(ev);
       }
+    } else if (res.reason instanceof Error) {
+      failedWarnings.push(res.reason.message);
     }
   }
 
@@ -218,7 +240,10 @@ export async function fetchGoogleCalendarEvents(
   }
 
   allEvents.sort((a, b) => a.start.localeCompare(b.start));
-  return allEvents;
+  return {
+    events: allEvents,
+    warning: failedWarnings.length > 0 ? failedWarnings.join(' ') : undefined,
+  };
 }
 
 export async function createGoogleCalendarEvent(
