@@ -537,8 +537,16 @@ export function matchSubjectInModules(
       if (codeCompact.length >= 3 && compactText.includes(codeCompact)) {
         return { module: mod, subject: sub };
       }
-      if (codeCompact.length === 2 && /^[A-Z0-9]{2}$/.test(trimmedCode)) {
-        const exactUpperRe = new RegExp(`\\b${escapeRegExp(trimmedCode)}\\b`);
+      if (
+        codeCompact.length === 2 &&
+        /^[A-Z0-9]{2}$/.test(trimmedCode.replace(/[^A-Za-z0-9]/g, '')) &&
+        trimmedCode === trimmedCode.toUpperCase()
+      ) {
+        const pattern = trimmedCode
+          .split('')
+          .map((ch) => (/[A-Z0-9]/.test(ch) ? escapeRegExp(ch) : `\\s*${escapeRegExp(ch)}\\s*`))
+          .join('');
+        const exactUpperRe = new RegExp(`\\b${pattern}\\b`);
         if (exactUpperRe.test(text)) {
           return { module: mod, subject: sub };
         }

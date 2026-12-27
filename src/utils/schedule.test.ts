@@ -2208,6 +2208,39 @@ test('Real UT TimeEdit plain-line descriptions match exact module subject colors
   assert.equal(getCalendarEventSymbolKind(colorized[8]), 'lecture');
   assert.equal(colorized[8].colorId, '4');
 
+  // Punctuated 2-char uppercase code (S&C) & shared M2 Smart Environments lectures
+  const extraColorized = autoColorizeCalendarEvents(
+    [
+      {
+        id: 'ut-sc-tut',
+        title: 'Smart Environments Core. 202100240, S&C',
+        description: 'Veld\nTutorial\nID 372018',
+        start: '2027-01-07T08:45:00',
+        end: '2027-01-07T12:30:00',
+        isAllDay: false,
+        calendarName: 'TimeEdit-Creative Technology MOD02 202000960 Smar...-20261201',
+        isReadOnlyCalendar: true,
+        source: 'google' as const,
+      },
+      {
+        id: 'ut-m2-se',
+        title: 'M2 Smart Environments',
+        description: 'Zwaag\nLecture\nID 372019',
+        start: '2027-01-08T13:45:00',
+        end: '2027-01-08T17:30:00',
+        isAllDay: false,
+        calendarName: 'TimeEdit-Creative Technology MOD02 202000960 Smar...-20261201',
+        isReadOnlyCalendar: true,
+        source: 'google' as const,
+      },
+    ],
+    smartEnvModules
+  );
+  assert.equal(getCalendarEventSymbolKind(extraColorized[0]), 'tutorial');
+  assert.equal(extraColorized[0].colorId, '3');
+  assert.equal(getCalendarEventSymbolKind(extraColorized[1]), 'lecture');
+  assert.equal(extraColorized[1].colorId, '1');
+
   // Upcoming -> Exams gets Normal vs Retake cleanly with no course IDs and excludes Exam Review
   const exams = extractExamsFromCalendarEvents(colorized, smartEnvModules);
   assert.deepEqual(
