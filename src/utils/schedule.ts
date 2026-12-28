@@ -1329,7 +1329,51 @@ function formatLinkGroupTitle(raw: string): string {
 }
 
 const GENERIC_EXAM_MODIFIER_RE =
-  /^(?:(?:part|section|group|block|session|slot|room|hall|retake|resit|re-?sit|make-?up|herkansing|herexamen|written|oral|practical|lab|chromebook|online|digital|paper|exam|test|quiz|tentamen|midterm|final)(?:\s+(?:[0-9]+|[ivx]+|[a-z]))?|(?:written|oral|online|digital|chromebook|retake|resit|make-?up)\s+(?:exam|test|tentamen|herkansing|assessment)|(?:exam|test|tentamen)\s+(?:part|retake|resit|[0-9]+))$/i;
+  /^(?:(?:part|section|group|block|session|slot|room|hall|retake|resit|re-?sit|make-?up|herkansing|herexamen|written|oral|practical|lab|lecture|tutorial|lectorial|workshop|seminar|colloquium|consultation|self[- ]?study|q\s*&\s*a|qa|other|exam\s+review|review|chromebook|online|digital|paper|exam|test|quiz|tentamen|midterm|final)(?:\s+(?:[0-9]+|[ivx]+|[a-z]))?|(?:written|oral|online|digital|chromebook|retake|resit|make-?up)\s+(?:exam|test|tentamen|herkansing|assessment)|(?:exam|test|tentamen)\s+(?:part|retake|resit|[0-9]+))$/i;
+
+const CONDENSED_CALENDAR_WORD_ABBRS: ReadonlyArray<[RegExp, string]> = [
+  [/\bIntroduction\b/gi, 'Intro'],
+  [/\bEngineering\b/gi, 'Eng.'],
+  [/\bEnvironments?\b/gi, 'Env.'],
+  [/\bProgramming\b/gi, 'Prog.'],
+  [/\bPhysical\b/gi, 'Phys.'],
+  [/\bComputing\b/gi, 'Comp.'],
+  [/\bMathematics\b/gi, 'Maths'],
+  [/\bVisuali[sz]ation\b/gi, 'Vis.'],
+  [/\bDevelopment\b/gi, 'Dev.'],
+  [/\bProfessional\b/gi, 'Prof.'],
+  [/\bLectures?\b/gi, 'Lect.'],
+];
+
+/**
+ * Formats an event title cleanly when rendered in a narrow side-by-side
+ * split column (`colCount >= 2` in Week view) so text remains legible without
+ * breaking mid-word.
+ */
+export function formatCondensedCalendarTitle(
+  title: string,
+  matchedSubject?: Pick<AcademicSubject, 'code' | 'name'> | null,
+  colCount = 1
+): string {
+  const clean = title.trim();
+  if (!clean || colCount < 2) return clean;
+
+  const shortCode = matchedSubject?.code?.trim() ?? '';
+  const codeIsCompact =
+    shortCode.length > 0 &&
+    shortCode.length <= 10 &&
+    !/\s/.test(shortCode) &&
+    normalizeKey(shortCode) !== 'exam';
+  if (codeIsCompact && normalizeKey(shortCode) !== normalizeKey(clean)) {
+    return shortCode;
+  }
+
+  let condensed = clean;
+  for (const [pattern, replacement] of CONDENSED_CALENDAR_WORD_ABBRS) {
+    condensed = condensed.replace(pattern, replacement);
+  }
+  return condensed;
+}
 
 function tokenizeForExamMatch(text: string): string[] {
   return text

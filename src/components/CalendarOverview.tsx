@@ -20,6 +20,7 @@ import {
 import { FinishFlagIcon, WorkTypeIcon } from './WorkTypeIcon';
 import type {
   AcademicModule,
+  AcademicSubject,
   CalendarEventItem,
   CanvasAssignmentItem,
   ChecklistCategory,
@@ -31,6 +32,7 @@ import {
   buildSubmissionCalendarEvents,
   classifyTimetableActivity,
   computeDayEventLayout,
+  formatCondensedCalendarTitle,
   formatEventTimeRange,
   formatSubjectDisplayLabel,
   getCalendarBlockTextClamp,
@@ -456,7 +458,7 @@ function formatDateRangeTitle(anchorDate: Date, mode: CalendarViewMode): string 
   return `${first.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${last.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`;
 }
 
-function formatCompactEventTime(ev: CalendarEventItem): string {
+function formatCompactEventTime(ev: CalendarEventItem, ultraCompact = false): string {
   if (ev.isReminder) return 'Day reminder';
   if (ev.isAllDay) return 'All day';
   const startDt = new Date(ev.start);
@@ -464,10 +466,16 @@ function formatCompactEventTime(ev: CalendarEventItem): string {
   const shortTime = (d: Date, includePeriod: boolean) => {
     const h24 = d.getHours();
     const m = d.getMinutes();
-    const period = h24 >= 12 ? 'PM' : 'AM';
+    const period = ultraCompact
+      ? h24 >= 12
+        ? 'p'
+        : 'a'
+      : h24 >= 12
+      ? ' PM'
+      : ' AM';
     const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     const minStr = m === 0 ? '' : `:${String(m).padStart(2, '0')}`;
-    return includePeriod ? `${h12}${minStr} ${period}` : `${h12}${minStr}`;
+    return includePeriod ? `${h12}${minStr}${period}` : `${h12}${minStr}`;
   };
 
   if (ev.workType === 'submission' && !Number.isNaN(endDt.getTime())) {
@@ -628,6 +636,7 @@ function resolveEventDisplay(
   displayTitle: string;
   metaLabel: string | null;
   cleanDescription?: string;
+  matchedSubject?: AcademicSubject | null;
 } {
   const isTimetable = isTimetableCalendarEvent(ev);
   const rawCleanDescription = stripAutoModuleSummary(ev.description);
@@ -647,6 +656,8 @@ function resolveEventDisplay(
     symbolKind === 'exam_review'
   ) {
     const matched = matchSubjectInModules(`${ev.title} ${ev.description ?? ''}`, modules);
+    const titleSplit = splitExamDisplayTitle(baseTitle, matched?.subject ?? null);
+    const displayTitle = titleSplit.primaryTitle;
     const subjectLabel = (
       ev.subjectLabel ||
       matched?.subject.name ||
@@ -654,11 +665,24 @@ function resolveEventDisplay(
       ''
     ).trim();
     const activityLabel = timetableActivity?.label || 'Class';
+    const dedupedSubjectLabel =
+      subjectLabel && subjectLabel.toLowerCase() === displayTitle.toLowerCase()
+        ? ''
+        : subjectLabel;
+    const groupPart =
+      titleSplit.groupTitle &&
+      titleSplit.groupTitle.toLowerCase() !== dedupedSubjectLabel.toLowerCase() &&
+      titleSplit.groupTitle.toLowerCase() !== displayTitle.toLowerCase()
+        ? titleSplit.groupTitle
+        : '';
     return {
       symbolKind,
-      displayTitle: baseTitle,
-      metaLabel: subjectLabel ? `${subjectLabel} · ${activityLabel}` : activityLabel,
+      displayTitle,
+      metaLabel:
+        [dedupedSubjectLabel, groupPart, activityLabel].filter(Boolean).join(' · ') ||
+        activityLabel,
       cleanDescription,
+      matchedSubject: matched?.subject ?? null,
     };
   }
 
@@ -668,6 +692,7 @@ function resolveEventDisplay(
       displayTitle: baseTitle,
       metaLabel: 'General',
       cleanDescription,
+      matchedSubject: null,
     };
   }
 
@@ -723,7 +748,13 @@ function resolveEventDisplay(
     [dedupedSubjectLabel, groupPart, kindLabel].filter(Boolean).join(' · ') ||
     kindLabel;
 
-  return { symbolKind, displayTitle, metaLabel, cleanDescription };
+  return {
+    symbolKind,
+    displayTitle,
+    metaLabel,
+    cleanDescription,
+    matchedSubject: matched?.subject ?? null,
+  };
 }
 
 export function CalendarOverview({
@@ -1669,7 +1700,7 @@ export function CalendarOverview({
                               onMouseLeave={clearHoverPreview}
                               onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
                               onBlur={clearHoverPreview}
-                              className={`w-full text-left leading-[1.25] font-medium rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words ${
+                              className={`w-full text-left leading-[1.25] font-medium rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                                 isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
                               } ${isCompleted ? 'opacity-60' : ''}`}
                             >
@@ -1704,7 +1735,7 @@ export function CalendarOverview({
                               onMouseLeave={clearHoverPreview}
                               onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
                               onBlur={clearHoverPreview}
-                              className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words ${
+                              className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                                 isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
                               } ${isCompleted ? 'opacity-60' : ''}`}
                             >
@@ -1724,7 +1755,7 @@ export function CalendarOverview({
                             data-testid={`calendar-vtask-${task.id}`}
                             data-completed={task.completed ? 'true' : undefined}
                             title={task.title}
-                            className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] break-words ${
+                            className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] ${
                               isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
                             } ${task.completed ? 'opacity-60' : ''}`}
                           >
@@ -1877,7 +1908,7 @@ export function CalendarOverview({
                                 isDayView ? 'md' : 'sm'
                               )}
                               <span
-                                className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                className={`font-semibold leading-[1.2] min-w-0 ${titleClampClass} ${
                                   isDayView ? 'text-[13px]' : 'text-[11.5px]'
                                 }`}
                               >
@@ -1891,8 +1922,6 @@ export function CalendarOverview({
                             {showSubtitle && (
                               <span
                                 className={`font-mono tabular-nums opacity-90 leading-tight ${subtitleClampClass} ${
-                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
-                                } ${
                                   isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
                                 }`}
                               >
@@ -1968,7 +1997,7 @@ export function CalendarOverview({
                                 isDayView ? 'md' : 'sm'
                               )}
                               <span
-                                className={`leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                className={`leading-[1.2] min-w-0 ${titleClampClass} ${
                                   isDayView ? 'text-[13px]' : 'text-[11.5px]'
                                 } ${
                                   pinnedDraft.title.trim()
@@ -1985,8 +2014,6 @@ export function CalendarOverview({
                             {showSubtitle && (
                               <span
                                 className={`font-mono tabular-nums opacity-85 leading-tight ${subtitleClampClass} ${
-                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
-                                } ${
                                   isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
                                 }`}
                               >
@@ -2052,7 +2079,7 @@ export function CalendarOverview({
                             } ${palette.bg} ${palette.border} ${palette.text}`}
                           >
                             <span
-                              className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                              className={`font-semibold leading-[1.2] min-w-0 ${titleClampClass} ${
                                 isDayView ? 'text-[13px]' : 'text-[11.5px]'
                               }`}
                             >
@@ -2061,8 +2088,6 @@ export function CalendarOverview({
                             {showSubtitle && (
                               <span
                                 className={`font-mono tabular-nums opacity-85 leading-tight ${subtitleClampClass} ${
-                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
-                                } ${
                                   isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
                                 }`}
                               >
@@ -2101,7 +2126,8 @@ export function CalendarOverview({
                           CALM_EVENT_PALETTE.default;
                       const widthPct = 100 / pos.colCount;
                       const leftPct = pos.colIndex * widthPct;
-                      const timeLabel = formatCompactEventTime(ev);
+                      const isSplitCol = !isDayView && pos.colCount >= 2;
+                      const timeLabel = formatCompactEventTime(ev, isSplitCol);
                       const fullTimeLabel = formatEventTimeRange(ev);
                       const approxHeightPx =
                         (pos.heightPct / 100) * (HOURS.length * hourHeightPx) - 1;
@@ -2125,6 +2151,11 @@ export function CalendarOverview({
                         isDayView && ev.location
                           ? `${timeLabel} · ${ev.location}`
                           : timeLabel;
+                      const renderedTitle = formatCondensedCalendarTitle(
+                        evDisplay.displayTitle,
+                        evDisplay.matchedSubject,
+                        isSplitCol ? pos.colCount : 1
+                      );
 
                       return (
                         <div
@@ -2174,6 +2205,8 @@ export function CalendarOverview({
                           className={`group/ev absolute z-10 text-left border border-l-[3px] overflow-hidden flex flex-col transition-[transform,box-shadow,filter,opacity] duration-150 ease-out ${
                             isDayView
                               ? 'px-2.5 rounded-[6px]'
+                              : isSplitCol
+                              ? 'px-1 rounded-[5px]'
                               : 'px-1.5 rounded-[5px]'
                           } ${
                             placementDraft
@@ -2191,54 +2224,85 @@ export function CalendarOverview({
                               : 'justify-center py-0.5 gap-[1px]'
                           } ${palette.bg} ${palette.border} ${palette.text}`}
                         >
-                          <div className="flex items-start gap-1.5 min-w-0">
-                            {renderEventSymbol(
-                              evDisplay.symbolKind,
-                              palette.swatch,
-                              isExpanded || isDayView ? 'md' : 'sm'
-                            )}
-                            <span
-                              className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                          {isSplitCol ? (
+                            <div
+                              className={`font-semibold leading-[1.18] min-w-0 ${titleClampClass} ${
                                 isCompleted ? 'line-through decoration-[1.5px]' : ''
-                              } ${
-                                isDayView
-                                  ? isExpanded
-                                    ? 'text-[14px]'
-                                    : 'text-[13px]'
-                                  : isExpanded
-                                  ? 'text-[12.5px]'
-                                  : 'text-[11.5px]'
-                              }`}
+                              } ${isExpanded ? 'text-[11.5px]' : 'text-[10.5px]'}`}
                             >
-                              {evDisplay.displayTitle}
-                            </span>
-                            {showInlineTimeInDay && (
+                              <span className="inline-flex align-middle mr-1 -mt-[2px]">
+                                {renderEventSymbol(
+                                  evDisplay.symbolKind,
+                                  palette.swatch,
+                                  'sm'
+                                )}
+                              </span>
+                              <span>{renderedTitle}</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              {renderEventSymbol(
+                                evDisplay.symbolKind,
+                                palette.swatch,
+                                isExpanded || isDayView ? 'md' : 'sm'
+                              )}
                               <span
-                                className={`ml-auto shrink-0 font-mono opacity-80 tabular-nums leading-tight self-center ${
-                                  isCompleted ? 'line-through' : ''
+                                className={`font-semibold leading-[1.2] min-w-0 ${titleClampClass} ${
+                                  isCompleted ? 'line-through decoration-[1.5px]' : ''
                                 } ${
-                                  isExpanded ? 'text-xs' : 'text-[11.5px]'
+                                  isDayView
+                                    ? isExpanded
+                                      ? 'text-[14px]'
+                                      : 'text-[13px]'
+                                    : isExpanded
+                                    ? 'text-[12.5px]'
+                                    : 'text-[11.5px]'
                                 }`}
                               >
-                                {dayMetaText}
+                                {renderedTitle}
                               </span>
-                            )}
-                          </div>
+                              {showInlineTimeInDay && (
+                                <span
+                                  className={`ml-auto shrink-0 font-mono opacity-80 tabular-nums leading-tight self-center ${
+                                    isCompleted ? 'line-through' : ''
+                                  } ${
+                                    isExpanded ? 'text-xs' : 'text-[11.5px]'
+                                  }`}
+                                >
+                                  {dayMetaText}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {showSecondLine && (
                             <div
-                              className={`font-mono opacity-80 tabular-nums leading-tight ${subtitleClampClass} ${
-                                subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
+                              className={`opacity-80 tabular-nums leading-tight ${
+                                isSplitCol
+                                  ? `font-sans tracking-tight ${subtitleClampClass}`
+                                  : `font-mono ${subtitleClampClass}`
                               } ${isCompleted ? 'line-through' : ''} ${
                                 isDayView
                                   ? isExpanded
                                     ? 'text-xs'
                                     : 'text-[11.5px]'
+                                  : isSplitCol
+                                  ? isExpanded
+                                    ? 'text-[10px]'
+                                    : 'text-[9.5px]'
                                   : isExpanded
                                   ? 'text-[11px]'
                                   : 'text-[10.5px]'
                               }`}
                             >
-                              {dayMetaText}
+                              {isSplitCol && dayMetaText.includes('–') ? (
+                                <>
+                                  {dayMetaText.slice(0, dayMetaText.indexOf('–') + 1)}
+                                  <wbr />
+                                  {dayMetaText.slice(dayMetaText.indexOf('–') + 1)}
+                                </>
+                              ) : (
+                                dayMetaText
+                              )}
                             </div>
                           )}
                         </div>

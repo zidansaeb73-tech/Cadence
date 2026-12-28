@@ -3480,4 +3480,74 @@ test('resolveSubjectClusterTitle resolves explicit grouping names, infers from m
   assert.equal(resolveSubjectClusterTitle(importedClusters[0], []), 'Smart Environments Core');
 });
 
+test('formatCondensedCalendarTitle keeps split-column titles readable without mid-word breaks and leaves full-width titles untouched', async () => {
+  const { formatCondensedCalendarTitle, splitExamDisplayTitle } = await import('./schedule');
+
+  // Full-width column (colCount = 1) leaves title untouched
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Programming & Physical Computing',
+      { code: 'P&PC', name: 'Programming & Physical Computing' },
+      1
+    ),
+    'Programming & Physical Computing'
+  );
+
+  // Split column (colCount = 2) uses concise subject code when available and primary title is long
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Programming & Physical Computing',
+      { code: 'P&PC', name: 'Programming & Physical Computing' },
+      2
+    ),
+    'P&PC'
+  );
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Sounds & Circuits',
+      { code: 'S&C', name: 'Sounds & Circuits' },
+      2
+    ),
+    'S&C'
+  );
+
+  // Split column without a concise code uses clean readable word abbreviations
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Smart Environments Lectures',
+      { code: 'SMART ENVIRONMENTS LECTURES', name: 'Smart Environments Lectures' },
+      2
+    ),
+    'Smart Env. Lect.'
+  );
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Smart Environments Project',
+      { code: 'SMART ENVIRONMENTS PROJECT', name: 'Smart Environments Project' },
+      2
+    ),
+    'Smart Env. Project'
+  );
+  assert.equal(
+    formatCondensedCalendarTitle('Introduction to Engineering', null, 2),
+    'Intro to Eng.'
+  );
+
+  // Already concise primary title stays intact
+  assert.equal(
+    formatCondensedCalendarTitle(
+      'Maths 2',
+      { code: 'MATH2', name: 'Mathematics 2' },
+      2
+    ),
+    'MATH2'
+  );
+
+  // Bare class activity suffixes do not invert compound timetable titles
+  assert.deepEqual(splitExamDisplayTitle('Introduction to Engineering, Lecture', null), {
+    primaryTitle: 'Introduction to Engineering, Lecture',
+  });
+});
+
+
 
