@@ -135,11 +135,6 @@ export function MindsetTrackerCard({
     [displayedWeekDates, logsByDate, todayKey]
   );
 
-  const rangeLabel = useMemo(
-    () => formatCompactWeekRange(displayedWeekDates),
-    [displayedWeekDates]
-  );
-
   // Fixed SVG coordinate frame
   const chartW = 500;
   const chartH = 180;
@@ -235,19 +230,32 @@ export function MindsetTrackerCard({
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          {weekOffset !== 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setHoveredIndex(null);
-                setWeekOffset(0);
-              }}
-              className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] truncate cursor-pointer tabular-nums"
-              title="Back to this week"
-            >
-              {rangeLabel}
-            </button>
-          )}
+          <div
+            aria-hidden={weekOffset === 0}
+            className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform,margin] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              weekOffset === 0
+                ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 mr-0 pointer-events-none'
+                : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100 mr-1.5'
+            }`}
+          >
+            <div className="min-w-0 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setHoveredIndex(null);
+                  setWeekOffset(0);
+                }}
+                tabIndex={weekOffset === 0 ? -1 : 0}
+                disabled={weekOffset === 0}
+                aria-label="Today"
+                title="Today"
+                data-testid="mindset-today-btn"
+                className="h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
+              >
+                Today
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

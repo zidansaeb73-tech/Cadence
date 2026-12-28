@@ -255,10 +255,10 @@ export function HabitTrackerCard({
               </span>
               <div
                 aria-hidden={weekShift === 0}
-                className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform,margin] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
                   weekShift === 0
-                    ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 pointer-events-none'
-                    : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100'
+                    ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 mr-0 pointer-events-none'
+                    : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100 mr-1.5'
                 }`}
               >
                 <div className="min-w-0 overflow-hidden">
@@ -267,10 +267,10 @@ export function HabitTrackerCard({
                     onClick={() => setWeekShift(0)}
                     tabIndex={weekShift === 0 ? -1 : 0}
                     disabled={weekShift === 0}
-                    aria-label="Back to today"
-                    title="Back to today"
+                    aria-label="Today"
+                    title="Today"
                     data-testid="habits-today-btn"
-                    className="h-8 sm:h-6 px-2 text-[11px] font-medium rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
+                    className="h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
                   >
                     Today
                   </button>
