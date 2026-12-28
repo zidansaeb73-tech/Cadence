@@ -28,8 +28,7 @@ interface DualChecklistsProps {
   modules: AcademicModule[];
   historyCount: number;
   isLoading: boolean;
-  showQuickAdd?: boolean;
-  onAddAutoTask: (title: string) => void;
+  onAddTask: () => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
   onScheduleStudyBlock: (task: TodoTaskItem) => void;
@@ -361,15 +360,13 @@ export function DualChecklists({
   modules,
   historyCount,
   isLoading,
-  showQuickAdd = true,
-  onAddAutoTask,
+  onAddTask,
   onToggleTask,
   onDeleteTask,
   onScheduleStudyBlock,
   onOpenHistory,
   onOpenCanvasImport,
 }: DualChecklistsProps) {
-  const [draftTitle, setDraftTitle] = useState('');
   const [viewMode, setViewMode] = useState<StudyViewMode>('tasks');
   const [justCompletedId, setJustCompletedId] = useState<string | null>(null);
 
@@ -393,13 +390,6 @@ export function DualChecklists({
       visibleStudy.filter((t) => !t.completed).length,
     [visibleDaily, visibleStudy]
   );
-
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draftTitle.trim()) return;
-    onAddAutoTask(draftTitle.trim());
-    setDraftTitle('');
-  };
 
   const handleToggleWithFeedback = (task: TodoTaskItem) => {
     if (!task.completed) {
@@ -632,6 +622,17 @@ export function DualChecklists({
           >
             <History className="w-3.5 h-3.5" />
           </button>
+
+          <button
+            type="button"
+            onClick={onAddTask}
+            aria-label="Add task"
+            data-testid="todo-add-btn"
+            className="h-7 px-2 inline-flex items-center gap-1 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:bg-[#27272A] dark:hover:bg-[#4B6E8C] transition-all duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add</span>
+          </button>
         </div>
       </div>
 
@@ -645,33 +646,6 @@ export function DualChecklists({
         />
       ) : (
         <>
-          {showQuickAdd && (
-            <form
-              onSubmit={handleCreate}
-              className="flex items-center gap-1 h-10 sm:h-8 px-2.5 bg-[#F7F7F6] dark:bg-[#0E1117] border border-[#E6E6E4] dark:border-[#232734] focus-within:bg-white dark:focus-within:bg-[#13161E] focus-within:border-[#3F5E78] rounded-lg transition-colors"
-            >
-              <label htmlFor="add-todo-unified" className="sr-only">
-                Add to-do item
-              </label>
-              <input
-                id="add-todo-unified"
-                type="text"
-                value={draftTitle}
-                onChange={(e) => setDraftTitle(e.target.value)}
-                placeholder="Add to-do item..."
-                className="flex-1 min-w-0 bg-transparent border-0 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] placeholder:text-[#71717A] dark:placeholder:text-[#8B8B96] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!draftTitle.trim()}
-                aria-label="Add to-do item"
-                className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md text-[#18181B] dark:text-[#F4F4F5] hover:bg-[#EAEAE8] dark:hover:bg-[#232734] disabled:opacity-30 disabled:cursor-not-allowed transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </form>
-          )}
-
           {isLoading ? (
             <div className="space-y-1.5 py-1" aria-busy="true">
               <div className="h-7 bg-[#F4F4F3] dark:bg-[#1B1F2A] rounded-md animate-pulse" />

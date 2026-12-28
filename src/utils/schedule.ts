@@ -514,8 +514,8 @@ export function computeDayEventLayout(
         ? rawStartMin + 60
         : e.getHours() * 60 + e.getMinutes();
 
-      const clampedStart = Math.max(minWindow, Math.min(maxWindow - 30, rawStartMin));
-      const clampedEnd = Math.max(clampedStart + 30, Math.min(maxWindow, rawEndMin));
+      const clampedStart = Math.max(minWindow, Math.min(maxWindow - 15, rawStartMin));
+      const clampedEnd = Math.max(clampedStart + 15, Math.min(maxWindow, rawEndMin));
 
       return {
         event: ev,
@@ -604,7 +604,7 @@ export function getModuleConnectedEcs(mod: AcademicModule): number {
 }
 
 const EXAM_NON_EXAM_GUARD_RE =
-  /\b(exam[\s,:/-]+(?:prep|preparation|review|inspection|inzage|nabespreking|q\s*&\s*a|qa|info|information|briefing|discussion|feedback|walkthrough|debrief|clinic|help|office\s*hours?)|review[\s,:/-]+(?:exam|test|midterm|final)|(?:prep|preparation|study|studying|review|practice|mock|trial|sample)\s+(?:for\s+)?(?:the\s+|a\s+|an\s+)?(?:midterm|exam|test|quiz|tentamen|hertentamen|herkansing|resit|retake|final)|no\s+exam|user\s+test(?:ing)?|unit\s+test(?:ing)?|play\s*test(?:ing)?|a\/b\s+test(?:ing)?|usability\s+test(?:ing)?|stress\s+test(?:ing)?|prototype\s+test(?:ing)?|field\s+test(?:ing)?|beta\s+test(?:ing)?|testing\b)\b/i;
+  /^(?:study\s+for|studying\s+for|prep(?:are|aration)?\s+for|work(?:ing)?\s+on)\b|\b(exam[\s,:/-]+(?:prep|preparation|review|inspection|inzage|nabespreking|q\s*&\s*a|qa|info|information|briefing|discussion|feedback|walkthrough|debrief|clinic|help|office\s*hours?)|review[\s,:/-]+(?:exam|test|midterm|final)|(?:prep|preparation|study|studying|review|practice|mock|trial|sample)\s+(?:for\s+)?(?:the\s+|a\s+|an\s+)?(?:midterm|exam|test|quiz|tentamen|hertentamen|herkansing|resit|retake|final)|no\s+exam|user\s+test(?:ing)?|unit\s+test(?:ing)?|play\s*test(?:ing)?|a\/b\s+test(?:ing)?|usability\s+test(?:ing)?|stress\s+test(?:ing)?|prototype\s+test(?:ing)?|field\s+test(?:ing)?|beta\s+test(?:ing)?|testing\b)\b/i;
 
 const EXAM_TEST_TITLE_RE =
   /\b(exam|exams|midterm|oral\s+exam|written\s+exam|resit|retake|re-sit|re-exam|reexam|tentamen|hertentamen|herkansing|toets|quiz|written\s+test|interim\s+test|partial\s+test|test)\b|\bfinal\b(?!\s+(?:upload|submission|draft|due|project|presentation|demo|pitch|prototype|report|paper|essay|lecture|tutorial|workshop|seminar|review|feedback|session|reflection|poster|exhibition|showcase|check|deliverable|version|build|video|code|meeting|class|round|week))/i;
@@ -1022,9 +1022,7 @@ export function normalizeParsedCanvasExam(
   index: number
 ): ExamItem {
   const title = (raw.title || 'Untitled Exam').trim();
-  const inferredRetake =
-    Boolean(raw.isRetake) ||
-    /\b(retake|resit|re-sit|second chance|makeup|make-up)\b/i.test(title);
+  const inferredRetake = Boolean(raw.isRetake) || RETAKE_EXAM_RE.test(title);
   const dateRaw =
     typeof raw.dateTime === 'string' && raw.dateTime.trim() && raw.dateTime.trim().toLowerCase() !== 'null'
       ? raw.dateTime.trim()
@@ -1339,13 +1337,13 @@ function mergeModuleSubjects(
 }
 
 const EXPLICIT_EXAM_TITLE_RE =
-  /\b(midterm|final\s+exam|written\s+exam|oral\s+exam|written\s+test|interim\s+test|partial\s+test|retake|resit|re-sit|re-exam|reexam|tentamen|hertentamen|herkansing|toets|exam|exams)\b/i;
+  /\b(midterm|final\s+exam|written\s+exam|oral\s+exam|written\s+test|interim\s+test|partial\s+test|retake|re-?take|resit|re-?sit|re-?exam|reexam|re-?test|retest|tentamen|hertentamen|herkansing(?:en)?|herexamen|hertoets|toets|exam|exams)\b/i;
 
 const EXAM_PREP_WORK_RE =
   /\b(prep|preparation|practice|mock|study|review|worksheet|homework|workshop|q\s*&\s*a)\b/i;
 
 const RETAKE_EXAM_RE =
-  /\b(retake|resit|re-sit|re-exam|reexam|second\s+chance|2nd\s+chance|second\s+opportunity|2nd\s+opportunity|makeup|make-up|herkansing|hertentamen|repair)\b/i;
+  /\b(retake|re-?take|resit|re-?sit|re-?exam|reexam|re-?test|retest|re-?assessment|reassessment|second\s+chance|2nd\s+chance|second\s+opportunity|2nd\s+opportunity|2nd\s+opp\.?|second\s+sitting|2nd\s+sitting|second\s+attempt|2nd\s+attempt|makeup|make-?up|repair|herkansing(?:en)?|hertentamen|herexamen|hertoets|supplemental|supplementary)\b|\(\s*(?:r|rs|ret|res|her)\s*\)/i;
 
 /**
  * Strips long numeric timetable/course IDs (e.g. TimeEdit's "202100240",
@@ -1610,12 +1608,17 @@ export function buildAutonomousPlan(params: {
   const effectiveAssignments: CanvasAssignmentItem[] = [];
   const effectiveExams: ExamItem[] = [...params.incomingExams];
   const seenIncomingExamKeys = new Set(
-    effectiveExams.map((e) => normalizeKey(`${e.courseCode}-${e.title}`))
+    effectiveExams.map((e) =>
+      normalizeKey(`${e.courseCode}-${e.title}-${e.isRetake ? 'retake' : 'normal'}`)
+    )
   );
 
   for (const item of params.incomingAssignments) {
     if (EXPLICIT_EXAM_TITLE_RE.test(item.title) && !EXAM_PREP_WORK_RE.test(item.title)) {
-      const dedupKey = normalizeKey(`${item.courseCode}-${item.title}`);
+      const isRetake = RETAKE_EXAM_RE.test(item.title);
+      const dedupKey = normalizeKey(
+        `${item.courseCode}-${item.title}-${isRetake ? 'retake' : 'normal'}`
+      );
       if (!seenIncomingExamKeys.has(dedupKey)) {
         seenIncomingExamKeys.add(dedupKey);
         effectiveExams.push({
@@ -1624,9 +1627,7 @@ export function buildAutonomousPlan(params: {
           courseName: item.courseName,
           title: item.title,
           dateTime: item.dueAt ?? '',
-          isRetake: /\b(retake|resit|re-sit|second chance|makeup|make-up)\b/i.test(
-            item.title
-          ),
+          isRetake,
           source: item.source === 'preview' ? 'preview' : 'canvas',
         });
       }
@@ -1680,9 +1681,14 @@ export function buildAutonomousPlan(params: {
   const boundIncomingExams = bindExamsToModuleSubjects(effectiveExams, nextModules);
   const examPool = params.hadCustomImport ? [...params.existingExams] : [];
   for (const exam of boundIncomingExams) {
-    const key = normalizeKey(`${exam.courseCode}-${exam.title}`);
+    const key = normalizeKey(
+      `${exam.courseCode}-${exam.title}-${exam.isRetake ? 'retake' : 'normal'}`
+    );
     const existingIdx = examPool.findIndex(
-      (e) => normalizeKey(`${e.courseCode}-${e.title}`) === key
+      (e) =>
+        normalizeKey(
+          `${e.courseCode}-${e.title}-${e.isRetake ? 'retake' : 'normal'}`
+        ) === key
     );
     if (existingIdx >= 0) {
       examPool[existingIdx] = exam;
@@ -1931,13 +1937,16 @@ const PERSONAL_WORK_TITLE_RE =
 const EXPLICIT_SELF_STUDY_RE = /\b(self[- ]?study|zelfstudie)\b/i;
 
 const STRUCTURED_ACTIVITY_LINE_RE =
-  /(?:^|[\n,;|•])\s*[*_]{0,2}(?:activity\s*type|event\s*type|session\s*type|class\s*type|type\s+of\s+activity|activity|type|soort|onderwijsvorm)(?:\s*\([^)\n]*\))?[*_]{0,2}\s*[:=]\s*[*_]{0,2}\s*([^\n;|•]+)/gi;
+  /(?:^|[\n,;|•])\s*[*_]{0,2}(?:activity\s*type|exam\s*type|event\s*type|session\s*type|class\s*type|type\s+of\s+activity|activity|type|soort|onderwijsvorm|occasion|sitting)(?:\s*\([^)\n]*\))?[*_]{0,2}\s*[:=]\s*[*_]{0,2}\s*([^\n;|•]+)/gi;
+
+const EXAM_MODIFIER_TOKEN =
+  '(?:chromebook|written|oral|digital|computer|online|practical|paper|resit|retake|re-?sit|re-?take|re-?exam|reexam|re-?test|repair|make-?up|second\\s+(?:chance|opportunity|sitting|attempt)|2nd\\s+(?:chance|opportunity|opp\\.?|sitting|attempt)|herkansing|hertentamen|herexamen|hertoets|review|inspection|inzage|nabespreking|prep|preparation|feedback|q\\s*&\\s*a|session)';
 
 const ACTIVITY_TOKEN_PATTERN =
-  '(?:exam(?:\\s+(?:chromebook|written|oral|digital|computer|online|practical|paper|resit|retake|re-?sit|re-?exam|review|inspection|inzage|nabespreking|prep|preparation|feedback|q\\s*&\\s*a|session))?(?:\\s*\\([^)]+\\))?|written\\s+exam|oral\\s+exam|digital\\s+exam|chromebook\\s+exam|written\\s+test|interim\\s+test|partial\\s+test|midterm|tentamen|hertentamen|herkansing|toets|resit|retake|re-?sit|re-?exam|reexam|repair|lectorial|lecture|tutorial|practical|practicum|workshop|seminar|colloquium|project|lab|workgroup|working\\s+group|coaching|feedback|presentation|pitch|demo|studio|briefing|kick[- ]?off|self[- ]?study|zelfstudie|q\\s*&\\s*a|other\\s+non[- ]?educational|other\\s+educational|review|inspection|inzage|nabespreking|office\\s+hours?|drop[- ]?in|hoorcollege|werkcollege|instructie)';
+  `(?:(?:resit|retake|re-?sit|re-?take|re-?exam|reexam|repair|make-?up|second\\s+(?:chance|opportunity|sitting|attempt)|2nd\\s+(?:chance|opportunity|opp\\.?|sitting|attempt))\\s+)?(?:exam(?:\\s+${EXAM_MODIFIER_TOKEN}){0,3}(?:\\s*[-–—]\\s*${EXAM_MODIFIER_TOKEN})?(?:\\s*\\([^)]+\\))?|(?:written|oral|digital|chromebook|final|midterm)\\s+(?:exam|test)(?:\\s+${EXAM_MODIFIER_TOKEN}){0,2}(?:\\s*[-–—]\\s*${EXAM_MODIFIER_TOKEN})?(?:\\s*\\([^)]+\\))?|interim\\s+test|partial\\s+test|midterm|tentamen|hertentamen|herkansing|herexamen|hertoets|toets|resit|retake|re-?sit|re-?take|re-?exam|reexam|repair|lectorial|lecture|tutorial|practical|practicum|workshop|seminar|colloquium|project|lab|workgroup|working\\s+group|coaching|feedback|presentation|pitch|demo|studio|briefing|kick[- ]?off|self[- ]?study|zelfstudie|q\\s*&\\s*a|other\\s+non[- ]?educational|other\\s+educational|review|inspection|inzage|nabespreking|office\\s+hours?|drop[- ]?in|hoorcollege|werkcollege|instructie)`;
 
 const KNOWN_TIMETABLE_ACTIVITY_LINE_RE = new RegExp(
-  `^${ACTIVITY_TOKEN_PATTERN}(?:\\s*[,;/]\\s*${ACTIVITY_TOKEN_PATTERN})*$`,
+  `^${ACTIVITY_TOKEN_PATTERN}(?:\\s*[,;/\\-–—]\\s*${ACTIVITY_TOKEN_PATTERN})*$`,
   'i'
 );
 
@@ -1990,7 +1999,7 @@ export function extractStructuredCalendarActivity(description?: string): string 
   const plain = stripHtmlToText(normalized);
   if (!plain) return '';
 
-  // 1. Check explicitly labeled lines first (e.g. "Activity type: Exam Chromebook")
+  // 1. Check explicitly labeled lines (e.g. "Activity type: Exam Chromebook", "Exam type: Retake")
   const labeledValues: string[] = [];
   STRUCTURED_ACTIVITY_LINE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1999,9 +2008,6 @@ export function extractStructuredCalendarActivity(description?: string): string 
     const val = rawVal.replace(/[*_]{1,2}$/, '').trim();
     if (val) labeledValues.push(val);
   }
-  if (labeledValues.length > 0) {
-    return labeledValues.join(' ');
-  }
 
   // 2. Check standalone TimeEdit lines (real format: "Zwaag\nExam Chromebook\nID 372009")
   const lines = plain
@@ -2009,11 +2015,31 @@ export function extractStructuredCalendarActivity(description?: string): string 
     .map((line) => line.trim())
     .filter(Boolean);
 
+  const matchedLines: string[] = [];
   for (const line of lines) {
     if (BOOKING_ID_LINE_RE.test(line) || NON_ACTIVITY_PREFIX_RE.test(line)) continue;
     if (KNOWN_TIMETABLE_ACTIVITY_LINE_RE.test(line)) {
-      return line;
+      matchedLines.push(line);
     }
+  }
+
+  if (labeledValues.length > 0 && matchedLines.length > 0) {
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const part of [...matchedLines, ...labeledValues]) {
+      const key = part.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(part);
+      }
+    }
+    return combined.join(', ');
+  }
+  if (labeledValues.length > 0) {
+    return labeledValues.join(' ');
+  }
+  if (matchedLines.length > 0) {
+    return matchedLines.join(', ');
   }
 
   return '';
@@ -2148,7 +2174,9 @@ export function classifyCalendarEventExam(
 
   return {
     isExam,
-    isRetake: isExam ? RETAKE_EXAM_RE.test(rawTitle) : false,
+    isRetake: isExam
+      ? RETAKE_EXAM_RE.test(rawTitle) || RETAKE_EXAM_RE.test(activity.rawActivity)
+      : false,
     activityType: activity.rawActivity,
   };
 }
@@ -2334,9 +2362,8 @@ export function autoColorizeCalendarEvents(
 function normalizeTaskEventLinkKey(title: string): string {
   const cleaned = title
     .replace(/^(Study|Work|Submit|Submission|Assignment|Test|Exam|Daily|Exam Prep)\s*[:·-]\s*/i, '')
-    .replace(/^Work on\s+/i, '')
-    .replace(/^([A-Z]{2,5}\s*-?\s*\d{2,4}[A-Z]?)\s*:\s*Prep for\s+/i, '$1 ')
-    .replace(/^Prep for\s+/i, '')
+    .replace(/^(?:Work\s+on|Study\s+for|Prep(?:\s+for)?\s*:?)\s+/i, '')
+    .replace(/^([A-Z]{2,5}\s*-?\s*\d{2,4}[A-Z]?)\s*:\s*(?:Prep|Study)\s+for\s+/i, '$1 ')
     .trim();
   return normalizeKey(cleaned);
 }
@@ -2471,18 +2498,25 @@ export function mergeCalendarAndStoredExams(
     );
 
     const existingIdx = merged.findIndex((existing) => {
+      const sameRetake = Boolean(existing.isRetake) === Boolean(calExam.isRetake);
+      if (!sameRetake) {
+        return false;
+      }
+      const existingDate = existing.dateTime ? toLocalDateKey(existing.dateTime) : '';
+      const datesConflict = Boolean(calDate && existingDate && calDate !== existingDate);
       if (
+        !datesConflict &&
         normalizeKey(`${existing.courseCode}-${existing.title}`) ===
-        normalizeKey(`${calExam.courseCode}-${calExam.title}`)
+          normalizeKey(`${calExam.courseCode}-${calExam.title}`)
       ) {
         return true;
       }
-      if (calTitleKey && normalizeKey(existing.title) === calTitleKey) {
+      if (!datesConflict && calTitleKey && normalizeKey(existing.title) === calTitleKey) {
         return true;
       }
-      if (calDate && existing.dateTime && toLocalDateKey(existing.dateTime) === calDate) {
+      if (calDate && existingDate && existingDate === calDate) {
         if (existing.subjectId && calExam.subjectId && existing.subjectId === calExam.subjectId) {
-          return Boolean(existing.isRetake) === Boolean(calExam.isRetake);
+          return true;
         }
         if (
           normalizeKey(`${existing.courseCode}-${existing.isRetake ? 'retake' : 'normal'}`) ===
@@ -3234,3 +3268,361 @@ export function stripAutoModuleSummary(description?: string): string | undefined
   const result = kept.join('\n').trim();
   return result || undefined;
 }
+
+export function isStudyBlockEvent(
+  ev: Pick<
+    CalendarEventItem,
+    | 'workType'
+    | 'linkedTaskId'
+    | 'isReadOnlyCalendar'
+    | 'calendarName'
+    | 'isAllDay'
+    | 'isReminder'
+    | 'title'
+  >
+): boolean {
+  if (ev.isAllDay || ev.isReminder || ev.isReadOnlyCalendar) return false;
+  if (isTimetableCalendarEvent(ev)) return false;
+  if (ev.workType === 'study' || ev.workType === 'assignment') return true;
+  if (ev.linkedTaskId) return true;
+  return /^(?:(?:Study|Work|Exam\s+Prep)\s*[·:\-–—]|Study\s+for\s+|Work\s+on\s+)/i.test(
+    ev.title
+  );
+}
+
+/**
+ * Finds To-Do tasks paired with a Calendar event so deleting either side
+ * removes both for explicitly linked items (Daily Uni Life & Study & Work)
+ * and title-matched Study & Work blocks without touching timetable classes.
+ */
+export function findPairedTasksForCalendarEvent(
+  event: CalendarEventItem,
+  tasks: TodoTaskItem[]
+): TodoTaskItem[] {
+  if (
+    event.isReadOnlyCalendar ||
+    event.id.startsWith('submission-ev-') ||
+    isTimetableCalendarEvent(event)
+  ) {
+    return [];
+  }
+
+  const directMatches = tasks.filter(
+    (t) =>
+      (Boolean(event.linkedTaskId) && t.id === event.linkedTaskId) ||
+      t.calendarEventId === event.id
+  );
+  if (directMatches.length > 0) {
+    return directMatches;
+  }
+
+  if (!isStudyBlockEvent(event)) return [];
+
+  const evKey = normalizeTaskEventLinkKey(event.title);
+  if (!evKey) return [];
+
+  return tasks.filter((t) => {
+    if (t.category !== 'study_uni') return false;
+    const taskKey = normalizeTaskEventLinkKey(t.title);
+    return taskKey.length > 0 && taskKey === evKey;
+  });
+}
+
+/**
+ * Finds editable Calendar events paired with a To-Do task so deleting either
+ * side stays consistent for explicitly linked items (Daily Uni Life & Study & Work)
+ * and title-matched Study & Work blocks without touching read-only timetable classes.
+ */
+export function findPairedEventsForTask(
+  task: TodoTaskItem,
+  events: CalendarEventItem[]
+): CalendarEventItem[] {
+  const directMatches = events.filter(
+    (ev) =>
+      !ev.isReadOnlyCalendar &&
+      !ev.id.startsWith('submission-ev-') &&
+      !isTimetableCalendarEvent(ev) &&
+      ((Boolean(task.calendarEventId) && ev.id === task.calendarEventId) ||
+        ev.linkedTaskId === task.id)
+  );
+  if (directMatches.length > 0) {
+    return directMatches;
+  }
+
+  if (task.category !== 'study_uni') return [];
+
+  const taskKey = normalizeTaskEventLinkKey(task.title);
+  if (!taskKey) return [];
+
+  return events.filter((ev) => {
+    if (!isStudyBlockEvent(ev)) return false;
+    const evKey = normalizeTaskEventLinkKey(ev.title);
+    return evKey.length > 0 && evKey === taskKey;
+  });
+}
+
+export function isCalendarEventCompleted(
+  ev: CalendarEventItem,
+  tasks: TodoTaskItem[],
+  assignments: CanvasAssignmentItem[] = [],
+  history: TaskHistoryEntry[] = []
+): boolean {
+  if (ev.id.startsWith('submission-ev-')) {
+    const assignmentId = ev.id.slice('submission-ev-'.length);
+    const assignment = assignments.find((a) => a.id === assignmentId);
+    if (assignment) {
+      return resolveAssignmentCompletion(assignment, tasks, history).isCompleted;
+    }
+    return Boolean(ev.completed);
+  }
+
+  if (ev.isReadOnlyCalendar || isTimetableCalendarEvent(ev)) {
+    return false;
+  }
+
+  const directMatches = tasks.filter(
+    (t) =>
+      (Boolean(ev.linkedTaskId) && t.id === ev.linkedTaskId) ||
+      t.calendarEventId === ev.id
+  );
+  if (directMatches.length > 0) {
+    return directMatches.some((t) => t.completed);
+  }
+
+  if (ev.linkedTaskId && history.some((h) => h.id === ev.linkedTaskId)) {
+    return true;
+  }
+
+  const pairedTasks = findPairedTasksForCalendarEvent(ev, tasks);
+  if (pairedTasks.length > 0) {
+    return pairedTasks.some((t) => t.completed);
+  }
+
+  if (!ev.linkedTaskId && !isStudyBlockEvent(ev)) {
+    const evKey = normalizeTaskEventLinkKey(ev.title);
+    if (evKey) {
+      const evDateKey = toLocalDateKey(ev.start);
+      const hasCompletedSameDayDailyTask = tasks.some(
+        (t) =>
+          t.category === 'daily_life' &&
+          t.completed &&
+          normalizeTaskEventLinkKey(t.title) === evKey &&
+          (!t.due || toLocalDateKey(t.due) === evDateKey)
+      );
+      if (hasCompletedSameDayDailyTask) {
+        return true;
+      }
+    }
+  }
+
+  return Boolean(ev.completed);
+}
+
+export interface UpcomingSchedulePlacementDraft {
+  title: string;
+  category: ChecklistCategory;
+  workType?: 'study' | 'assignment';
+  subjectId?: string;
+  linkedTaskId?: string;
+  colorId: string;
+  description: string;
+  notes: string;
+  dueDate: string;
+  location: string;
+  includeTask?: boolean;
+  lockedContext: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+}
+
+export function buildQuickBarSubjectPlacementDraft(
+  text: string,
+  modules: AcademicModule[],
+  overrides?: {
+    category?: ChecklistCategory;
+    workType?: 'study' | 'assignment';
+    subjectId?: string;
+    linkedTaskId?: string;
+    description?: string;
+    notes?: string;
+    dueDate?: string;
+    location?: string;
+    includeTask?: boolean;
+    lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  }
+): UpcomingSchedulePlacementDraft {
+  const cleanTitle = text.trim();
+  const targetCategory: ChecklistCategory = overrides?.category ?? 'study_uni';
+
+  if (targetCategory === 'daily_life') {
+    return {
+      title: cleanTitle,
+      category: 'daily_life',
+      workType: undefined,
+      subjectId: undefined,
+      linkedTaskId: overrides?.linkedTaskId,
+      colorId: GENERAL_EVENT_COLOR_ID,
+      description: overrides?.description ?? '',
+      notes: overrides?.notes ?? '',
+      dueDate: overrides?.dueDate ?? '',
+      location: overrides?.location ?? '',
+      includeTask: overrides?.includeTask ?? true,
+      lockedContext: overrides?.lockedContext ?? 'general',
+    };
+  }
+
+  const cls = resolveDraftClassification(cleanTitle, modules, {
+    forcedCategory: 'study_uni',
+    forcedWorkType: overrides?.workType,
+    explicitSubjectId: overrides?.subjectId,
+  });
+  const workType: 'study' | 'assignment' =
+    overrides?.workType ?? (cls.workType === 'assignment' ? 'assignment' : 'study');
+  const resolvedSubjectId = overrides?.subjectId ?? cls.subjectId;
+  const matched = resolvedSubjectId
+    ? matchSubjectInModules(cleanTitle, modules, resolvedSubjectId)
+    : null;
+  const colorId = matched
+    ? resolveStudyBlockColorId(workType, matched.subject, matched.module)
+    : resolveStudyBlockColorId(workType, cls.matchedSubject, cls.matchedModule);
+
+  return {
+    title: cleanTitle,
+    category: 'study_uni',
+    workType,
+    subjectId: resolvedSubjectId,
+    linkedTaskId: overrides?.linkedTaskId,
+    colorId,
+    description: overrides?.description ?? '',
+    notes: overrides?.notes ?? '',
+    dueDate: overrides?.dueDate ?? '',
+    location: overrides?.location ?? '',
+    includeTask: overrides?.includeTask ?? true,
+    lockedContext: overrides?.lockedContext ?? 'general',
+  };
+}
+
+export function buildUpcomingAssignmentScheduleDraft(
+  assignment: CanvasAssignmentItem,
+  modules: AcademicModule[]
+): UpcomingSchedulePlacementDraft {
+  const matched = matchSubjectInModules(
+    `${assignment.courseCode} ${assignment.courseName} ${assignment.title}`,
+    modules
+  );
+  const workType = 'assignment' as const;
+  const colorId = resolveStudyBlockColorId(
+    workType,
+    matched?.subject,
+    matched?.module
+  );
+  const rawTitle = assignment.title.trim() || assignment.courseCode;
+  const cleanTitle = /^work\s+on\s+/i.test(rawTitle) ? rawTitle : `Work on ${rawTitle}`;
+  const shortDescription = assignment.hasDescription
+    ? assignment.plainDescription.slice(0, 200)
+    : '';
+
+  return {
+    title: cleanTitle,
+    category: 'study_uni',
+    workType,
+    subjectId: matched?.subject.id,
+    colorId,
+    description: shortDescription,
+    notes: shortDescription,
+    dueDate: assignment.dueAt ? assignment.dueAt.slice(0, 10) : '',
+    location: '',
+    lockedContext: 'assignment',
+  };
+}
+
+export function buildUpcomingExamScheduleDraft(
+  exam: ExamItem,
+  modules: AcademicModule[]
+): UpcomingSchedulePlacementDraft {
+  const matched = matchSubjectInModules(
+    `${exam.courseCode} ${exam.courseName} ${exam.title}`,
+    modules,
+    exam.subjectId
+  );
+  const workType = 'study' as const;
+  const colorId = resolveStudyBlockColorId(
+    workType,
+    matched?.subject,
+    matched?.module
+  );
+  const rawExamTitle = exam.title.trim() || exam.courseCode;
+  const studyTitle = /^study\s+for\s+/i.test(rawExamTitle)
+    ? rawExamTitle
+    : `Study for ${rawExamTitle}`;
+
+  return {
+    title: studyTitle,
+    category: 'study_uni',
+    workType,
+    subjectId: matched?.subject.id,
+    colorId,
+    description: exam.isRetake ? 'Retake exam study session' : 'Exam study session',
+    notes: '',
+    dueDate: exam.dateTime ? exam.dateTime.slice(0, 10) : '',
+    location: '',
+    lockedContext: 'exam_prep',
+  };
+}
+
+export interface CalendarBlockTextClamp {
+  titleClampClass:
+    | 'line-clamp-1'
+    | 'line-clamp-2'
+    | 'line-clamp-3'
+    | 'line-clamp-4'
+    | 'line-clamp-5';
+  subtitleClampClass: 'truncate' | 'line-clamp-2';
+}
+
+/**
+ * Computes bounded multi-line clamping for calendar blocks based on rendered vertical pixels
+ * so taller blocks remain readable without truncating prematurely or looking messy.
+ */
+export function getCalendarBlockTextClamp(
+  heightPx: number,
+  options?: {
+    isExpanded?: boolean;
+    isDayView?: boolean;
+    hasResizeHandle?: boolean;
+  }
+): CalendarBlockTextClamp {
+  const isLargerType = Boolean(options?.isExpanded || options?.isDayView);
+  const reserveBottomPx = options?.hasResizeHandle ? 10 : 0;
+  const availablePx = Math.max(0, heightPx - reserveBottomPx);
+
+  let titleClampClass: CalendarBlockTextClamp['titleClampClass'];
+  if (isLargerType) {
+    if (availablePx >= 120) {
+      titleClampClass = 'line-clamp-5';
+    } else if (availablePx >= 96) {
+      titleClampClass = 'line-clamp-4';
+    } else if (availablePx >= 76) {
+      titleClampClass = 'line-clamp-3';
+    } else if (availablePx >= 56) {
+      titleClampClass = 'line-clamp-2';
+    } else {
+      titleClampClass = 'line-clamp-1';
+    }
+  } else {
+    if (availablePx >= 84) {
+      titleClampClass = 'line-clamp-4';
+    } else if (availablePx >= 64) {
+      titleClampClass = 'line-clamp-3';
+    } else if (availablePx >= 46) {
+      titleClampClass = 'line-clamp-2';
+    } else {
+      titleClampClass = 'line-clamp-1';
+    }
+  }
+
+  const subtitleWrapThreshold = isLargerType ? 72 : 58;
+  const subtitleClampClass =
+    availablePx >= subtitleWrapThreshold ? 'line-clamp-2' : 'truncate';
+
+  return { titleClampClass, subtitleClampClass };
+}
+

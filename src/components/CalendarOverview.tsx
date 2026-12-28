@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BookOpen,
-  Check,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -25,18 +24,21 @@ import type {
   CanvasAssignmentItem,
   ChecklistCategory,
   StudyWorkType,
+  TaskHistoryEntry,
   TodoTaskItem,
 } from '../types';
 import {
-  addMinutesToTimeString,
   buildSubmissionCalendarEvents,
   classifyTimetableActivity,
   computeDayEventLayout,
   formatEventTimeRange,
+  formatSubjectDisplayLabel,
+  getCalendarBlockTextClamp,
   getCalendarEventSymbolKind,
   getRangeForCalendarView,
   getSubjectWorkHex,
   getWeekDates,
+  isCalendarEventCompleted,
   isTaskAlreadyOnCalendar,
   isTaskVisibleInActiveList,
   isTimetableCalendarEvent,
@@ -50,6 +52,7 @@ import {
   stripTimetableCourseId,
   toLocalDateKey,
   type CalendarEventSymbolKind,
+  type UpcomingSchedulePlacementDraft,
 } from '../utils/schedule';
 
 export type CalendarViewMode = 'week' | 'day';
@@ -61,9 +64,17 @@ export interface CalendarNewEventPrefill {
   endTime?: string;
   category?: ChecklistCategory;
   workType?: 'study' | 'assignment';
-  categoryLocked?: boolean;
   workTypeLocked?: boolean;
   includeTask?: boolean;
+  description?: string;
+  notes?: string;
+  dueDate?: string;
+  subjectId?: string;
+  linkedTaskId?: string;
+  location?: string;
+  lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  isMoreOptions?: boolean;
+  hideDragOption?: boolean;
 }
 
 export interface QuickCalendarBlockDraft {
@@ -74,6 +85,13 @@ export interface QuickCalendarBlockDraft {
   category: ChecklistCategory;
   workType?: 'study' | 'assignment';
   includeTask: boolean;
+  description?: string;
+  notes?: string;
+  dueDate?: string;
+  subjectId?: string;
+  linkedTaskId?: string;
+  location?: string;
+  lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
 }
 
 export interface ExternalDraftPreview {
@@ -88,12 +106,15 @@ export interface ExternalDraftPreview {
 interface CalendarOverviewProps {
   events: CalendarEventItem[];
   calendarTasks?: TodoTaskItem[];
+  taskHistory?: TaskHistoryEntry[];
   submissionAssignments?: CanvasAssignmentItem[];
   modules?: AcademicModule[];
   todayKey?: string;
   isLoading: boolean;
   isConnected: boolean;
   externalDraftPreview?: ExternalDraftPreview | null;
+  placementDraft?: UpcomingSchedulePlacementDraft | null;
+  onCancelPlacement?: () => void;
   onRefresh: (range?: { timeMin: string; timeMax: string }) => void;
   onRangeChange: (range: { timeMin: string; timeMax: string }) => void;
   onOpenNewEvent: (prefill?: CalendarNewEventPrefill) => void;
@@ -106,8 +127,10 @@ const END_HOUR = 24;
 const GRID_START_MIN = START_HOUR * 60;
 const GRID_END_MIN = END_HOUR * 60;
 const SNAP_MINUTES = 15;
-const COMPACT_HOUR_HEIGHT_PX = 32;
+const COMPACT_HOUR_HEIGHT_PX = 40;
+const DAY_COMPACT_HOUR_HEIGHT_PX = 54;
 const EXPANDED_HOUR_HEIGHT_PX = 58;
+const DAY_EXPANDED_HOUR_HEIGHT_PX = 66;
 const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i);
 
 interface DragSelectionState {
@@ -202,24 +225,57 @@ interface PinnedDraftState {
   endMin: number;
   title: string;
   category: ChecklistCategory;
-  categoryLocked: boolean;
   workType?: 'study' | 'assignment';
   workTypeLocked: boolean;
   includeTask: boolean;
+  description?: string;
+  notes?: string;
+  dueDate?: string;
+  subjectId?: string;
+  linkedTaskId?: string;
+  location?: string;
+  lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
 }
 
-function createEmptyPinnedDraft(
+function isExistingTaskLockedContext(
+  ctx?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general'
+): boolean {
+  return ctx === 'study_task' || ctx === 'daily_task';
+}
+
+function createPinnedDraftFromSlot(
   dateKey: string,
   startMin: number,
-  endMin: number
+  endMin: number,
+  placement?: UpcomingSchedulePlacementDraft | null
 ): PinnedDraftState {
+  if (placement) {
+    return {
+      dateKey,
+      startMin,
+      endMin,
+      title: placement.title,
+      category: placement.category,
+      workType: placement.workType,
+      workTypeLocked: Boolean(placement.workType),
+      includeTask: isExistingTaskLockedContext(placement.lockedContext)
+        ? false
+        : placement.includeTask !== false,
+      description: placement.description,
+      notes: placement.notes,
+      dueDate: placement.dueDate,
+      subjectId: placement.subjectId,
+      linkedTaskId: placement.linkedTaskId,
+      location: placement.location,
+      lockedContext: placement.lockedContext,
+    };
+  }
   return {
     dateKey,
     startMin,
     endMin,
     title: '',
     category: 'daily_life',
-    categoryLocked: false,
     workType: undefined,
     workTypeLocked: false,
     includeTask: true,
@@ -656,12 +712,15 @@ function resolveEventDisplay(
 export function CalendarOverview({
   events,
   calendarTasks = [],
+  taskHistory = [],
   submissionAssignments = [],
   modules = [],
   todayKey: todayKeyProp,
   isLoading,
   isConnected,
   externalDraftPreview = null,
+  placementDraft = null,
+  onCancelPlacement,
   onRefresh,
   onRangeChange,
   onOpenNewEvent,
@@ -681,11 +740,11 @@ export function CalendarOverview({
   const [dragSelection, setDragSelection] = useState<DragSelectionState | null>(null);
   const [activeInteraction, setActiveInteraction] = useState<DragInteractionMode | null>(null);
   const [pinnedDraft, setPinnedDraft] = useState<PinnedDraftState | null>(null);
-  const [isSavingQuickDraft, setIsSavingQuickDraft] = useState(false);
   const [popoverRect, setPopoverRect] = useState<DOMRect | null>(null);
   const pinnedBlockRef = useRef<HTMLDivElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const saveButtonRef = useRef<HTMLButtonElement | null>(null);
   const dayColRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragContextRef = useRef<{
     mode: DragInteractionMode;
@@ -698,6 +757,7 @@ export function CalendarOverview({
     startClientY: number;
     moved: boolean;
     colEl: HTMLElement;
+    placement: UpcomingSchedulePlacementDraft | null;
   } | null>(null);
   const suppressSlotClickRef = useRef(false);
 
@@ -734,36 +794,45 @@ export function CalendarOverview({
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
-  }, [pinnedDraft?.dateKey, pinnedDraft?.startMin, pinnedDraft?.endMin, viewMode, isExpanded, updatePopoverPosition]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pinnedDraft?.dateKey, pinnedDraft?.startMin, pinnedDraft?.endMin, pinnedDraft?.category, viewMode, isExpanded, updatePopoverPosition]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-focus title input right after releasing a drag/click
+  // Auto-focus Save button when pre-filled from Upcoming, or title input when blank
   useEffect(() => {
     if (!pinnedDraft || activeInteraction) return;
     const id = window.setTimeout(() => {
-      titleInputRef.current?.focus({ preventScroll: true });
+      if (pinnedDraft.title.trim()) {
+        saveButtonRef.current?.focus({ preventScroll: true });
+      } else {
+        titleInputRef.current?.focus({ preventScroll: true });
+      }
     }, 30);
     return () => window.clearTimeout(id);
   }, [Boolean(pinnedDraft), Boolean(activeInteraction)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Clear pinned draft if external More options modal opens
+  // Clear pinned draft if external More options modal or placement mode opens
   useEffect(() => {
-    if (externalDraftPreview) {
+    if (externalDraftPreview || placementDraft) {
       setPinnedDraft(null);
+      setSelectedEvent(null);
     }
-  }, [Boolean(externalDraftPreview)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [Boolean(externalDraftPreview), Boolean(placementDraft)]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Escape closes popover when not actively dragging
+  // Escape closes popover or cancels active Upcoming placement mode
   useEffect(() => {
-    if (!pinnedDraft) return;
+    if (!pinnedDraft && !placementDraft) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !activeInteraction) {
         e.stopPropagation();
-        setPinnedDraft(null);
+        if (pinnedDraft) {
+          setPinnedDraft(null);
+        } else if (placementDraft) {
+          onCancelPlacement?.();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [Boolean(pinnedDraft), activeInteraction]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [Boolean(pinnedDraft), Boolean(placementDraft), activeInteraction, onCancelPlacement]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!activeInteraction) return;
@@ -856,14 +925,21 @@ export function CalendarOverview({
             currentMin: ctx.currentMin,
             moved: true,
           });
-          setPinnedDraft(createEmptyPinnedDraft(ctx.dateKey, startMin, endMin));
+          setPinnedDraft(
+            createPinnedDraftFromSlot(ctx.dateKey, startMin, endMin, ctx.placement)
+          );
         } else {
           const startMin = Math.min(
             Math.floor(ctx.anchorMin / 30) * 30,
             GRID_END_MIN - 60
           );
           const endMin = Math.min(GRID_END_MIN, startMin + 60);
-          setPinnedDraft(createEmptyPinnedDraft(ctx.dateKey, startMin, endMin));
+          setPinnedDraft(
+            createPinnedDraftFromSlot(ctx.dateKey, startMin, endMin, ctx.placement)
+          );
+        }
+        if (ctx.placement) {
+          onCancelPlacement?.();
         }
       }
     };
@@ -887,7 +963,7 @@ export function CalendarOverview({
       window.removeEventListener('blur', cancelDragSelection);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [activeInteraction, cancelDragSelection]);
+  }, [activeInteraction, cancelDragSelection, onCancelPlacement]);
 
   const showHoverPreview = (
     event: CalendarEventItem,
@@ -933,7 +1009,15 @@ export function CalendarOverview({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isExpanded, selectedEvent, pinnedDraft]);
 
-  const hourHeightPx = isExpanded ? EXPANDED_HOUR_HEIGHT_PX : COMPACT_HOUR_HEIGHT_PX;
+  const isDayView = viewMode === 'day';
+  const hourHeightPx = isExpanded
+    ? isDayView
+      ? DAY_EXPANDED_HOUR_HEIGHT_PX
+      : EXPANDED_HOUR_HEIGHT_PX
+    : isDayView
+    ? DAY_COMPACT_HOUR_HEIGHT_PX
+    : COMPACT_HOUR_HEIGHT_PX;
+  const timeGutterWidthPx = isDayView ? 64 : 56;
   const todayKey = todayKeyProp ?? toLocalDateKey(new Date());
   const weekDates = useMemo(() => getWeekDates(anchorDate), [anchorDate]);
   const visibleDays = useMemo(
@@ -1066,7 +1150,12 @@ export function CalendarOverview({
     if (suppressSlotClickRef.current) return;
     const startMin = Math.min(hour24 * 60, GRID_END_MIN - 60);
     const endMin = Math.min(GRID_END_MIN, startMin + 60);
-    setPinnedDraft(createEmptyPinnedDraft(dateKey, startMin, endMin));
+    setPinnedDraft(
+      createPinnedDraftFromSlot(dateKey, startMin, endMin, placementDraft)
+    );
+    if (placementDraft) {
+      onCancelPlacement?.();
+    }
   };
 
   const handleColumnPointerDown = (
@@ -1095,6 +1184,7 @@ export function CalendarOverview({
       startClientY: e.clientY,
       moved: false,
       colEl: e.currentTarget,
+      placement: placementDraft ?? null,
     };
     setActiveInteraction('create');
     setDragSelection({
@@ -1131,6 +1221,7 @@ export function CalendarOverview({
       startClientY: e.clientY,
       moved: false,
       colEl,
+      placement: null,
     };
     setActiveInteraction(mode);
   };
@@ -1138,20 +1229,26 @@ export function CalendarOverview({
   const pinnedDraftClass = useMemo(() => {
     if (!pinnedDraft) return null;
     return resolveDraftClassification(pinnedDraft.title, modules, {
-      forcedCategory: pinnedDraft.categoryLocked ? pinnedDraft.category : undefined,
+      forcedCategory: pinnedDraft.category,
       forcedWorkType: pinnedDraft.workTypeLocked ? pinnedDraft.workType : undefined,
+      explicitSubjectId: pinnedDraft.subjectId,
     });
   }, [
     pinnedDraft?.title, // eslint-disable-line react-hooks/exhaustive-deps
     pinnedDraft?.category, // eslint-disable-line react-hooks/exhaustive-deps
-    pinnedDraft?.categoryLocked, // eslint-disable-line react-hooks/exhaustive-deps
     pinnedDraft?.workType, // eslint-disable-line react-hooks/exhaustive-deps
     pinnedDraft?.workTypeLocked, // eslint-disable-line react-hooks/exhaustive-deps
+    pinnedDraft?.subjectId, // eslint-disable-line react-hooks/exhaustive-deps
     modules,
   ]);
 
-  const handleSaveQuickDraft = async () => {
-    if (!pinnedDraft || !pinnedDraftClass || isSavingQuickDraft) return;
+  const moduleSubjects = useMemo(
+    () => modules.flatMap((mod) => mod.subjects),
+    [modules]
+  );
+
+  const handleSaveQuickDraft = () => {
+    if (!pinnedDraft || !pinnedDraftClass) return;
     const cleanTitle = pinnedDraft.title.trim();
     const startTime = minutesToHHMM(pinnedDraft.startMin);
     const endTime = minutesToHHMM(pinnedDraft.endMin);
@@ -1159,38 +1256,49 @@ export function CalendarOverview({
       titleInputRef.current?.focus();
       return;
     }
-    const finalIncludeTask = pinnedDraftClass.isStudy ? true : pinnedDraft.includeTask;
+    const finalIncludeTask = isExistingTaskLockedContext(pinnedDraft.lockedContext)
+      ? false
+      : true;
+    const snapshot = pinnedDraft;
+    const cls = pinnedDraftClass;
+    // Instant optimistic close — background sync runs inside App handler
+    setPinnedDraft(null);
     if (!onQuickSaveEvent) {
-      const snapshot = pinnedDraft;
-      setPinnedDraft(null);
       onOpenNewEvent({
         title: cleanTitle,
         date: snapshot.dateKey,
         startTime,
         endTime,
-        category: pinnedDraftClass.category,
-        workType: pinnedDraftClass.workType,
-        categoryLocked: snapshot.categoryLocked,
+        category: cls.category,
+        workType: cls.workType,
         workTypeLocked: snapshot.workTypeLocked,
         includeTask: finalIncludeTask,
+        description: snapshot.description,
+        notes: snapshot.notes,
+        dueDate: snapshot.dueDate,
+        subjectId: snapshot.subjectId ?? cls.subjectId,
+        linkedTaskId: snapshot.linkedTaskId,
+        location: snapshot.location,
+        lockedContext: snapshot.lockedContext,
       });
       return;
     }
-    setIsSavingQuickDraft(true);
-    try {
-      await onQuickSaveEvent({
-        title: cleanTitle,
-        date: pinnedDraft.dateKey,
-        startTime,
-        endTime,
-        category: pinnedDraftClass.category,
-        workType: pinnedDraftClass.workType,
-        includeTask: finalIncludeTask,
-      });
-      setPinnedDraft(null);
-    } finally {
-      setIsSavingQuickDraft(false);
-    }
+    void onQuickSaveEvent({
+      title: cleanTitle,
+      date: snapshot.dateKey,
+      startTime,
+      endTime,
+      category: cls.category,
+      workType: cls.workType,
+      includeTask: finalIncludeTask,
+      description: snapshot.description,
+      notes: snapshot.notes,
+      dueDate: snapshot.dueDate,
+      subjectId: snapshot.subjectId ?? cls.subjectId,
+      linkedTaskId: snapshot.linkedTaskId,
+      location: snapshot.location,
+      lockedContext: snapshot.lockedContext,
+    });
   };
 
   const handleExpandToMoreOptions = () => {
@@ -1205,9 +1313,17 @@ export function CalendarOverview({
       endTime: minutesToHHMM(snapshot.endMin),
       category: cls.category,
       workType: cls.workType,
-      categoryLocked: snapshot.categoryLocked,
       workTypeLocked: snapshot.workTypeLocked,
-      includeTask: cls.isStudy ? true : snapshot.includeTask,
+      includeTask: isExistingTaskLockedContext(snapshot.lockedContext) ? false : true,
+      description: snapshot.description,
+      notes: snapshot.notes,
+      dueDate: snapshot.dueDate,
+      subjectId: snapshot.subjectId ?? cls.subjectId,
+      linkedTaskId: snapshot.linkedTaskId,
+      location: snapshot.location,
+      lockedContext: snapshot.lockedContext,
+      isMoreOptions: true,
+      hideDragOption: true,
     });
   };
 
@@ -1224,8 +1340,8 @@ export function CalendarOverview({
       data-testid="calendar-window"
       className={
         isExpanded
-          ? 'cadence-modal-in relative bg-white dark:bg-[#13161E] border-0 sm:border border-[#E5E5E3] dark:border-[#232734] rounded-none sm:rounded-xl p-4 sm:p-5 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col gap-3 w-full h-dvh sm:h-full max-w-[1680px] sm:max-h-[calc(100vh-2rem)] shadow-2xl'
-          : 'relative bg-white dark:bg-[#13161E] border border-[#E5E5E3] dark:border-[#232734] rounded-xl p-3.5 sm:p-5 flex flex-col gap-3 sm:gap-3.5'
+          ? 'cadence-modal-in relative bg-white dark:bg-[#13161E] border-0 sm:border border-[#E5E5E3] dark:border-[#232734] rounded-none sm:rounded-xl p-4 sm:p-5 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col gap-3 w-full h-dvh sm:h-full max-w-[1440px] sm:max-h-[calc(100vh-2rem)] shadow-2xl'
+          : 'relative bg-white dark:bg-[#13161E] border border-[#E5E5E3] dark:border-[#232734] rounded-xl p-3.5 sm:p-4 flex flex-col gap-3 sm:gap-3.5'
       }
     >
       {/* Unified Calendar Toolbar: balanced 2-row on iPhone, single-row on desktop */}
@@ -1365,6 +1481,84 @@ export function CalendarOverview({
         </div>
       </div>
 
+      {placementDraft && (() => {
+        const placementPalette =
+          placementDraft.workType === 'study'
+            ? STUDY_LIGHTER_PALETTE[placementDraft.colorId] ?? STUDY_LIGHTER_PALETTE.default
+            : CALM_EVENT_PALETTE[placementDraft.colorId] ?? CALM_EVENT_PALETTE['8'];
+        const placementSymbolKind: EventSymbolKind =
+          placementDraft.workType === 'assignment'
+            ? 'work'
+            : placementDraft.workType === 'study'
+            ? 'study'
+            : 'general';
+        const placementNoun =
+          placementDraft.workType === 'assignment'
+            ? 'work session'
+            : placementDraft.workType === 'study'
+            ? 'study session'
+            : 'event';
+        return (
+          <div
+            data-testid="calendar-placement-banner"
+            className="cadence-panel-in flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#D4DCE4] dark:border-[#2E3A4C] bg-[#F6F8FA] dark:bg-[#171C26] text-xs shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {renderEventSymbol(placementSymbolKind, placementPalette.swatch, 'md')}
+              <span className="font-medium text-[#18181B] dark:text-[#F4F4F5] truncate">
+                {placementDraft.title || 'New task'}
+              </span>
+              <span className="text-[#52525B] dark:text-[#A1A1AA] hidden sm:inline">
+                · Drag on calendar to place {placementNoun}
+              </span>
+              <span className="text-[#52525B] dark:text-[#A1A1AA] sm:hidden">
+                · Tap slot to place
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const snapshot = placementDraft;
+                  onCancelPlacement?.();
+                  onOpenNewEvent({
+                    title: snapshot.title,
+                    date: '',
+                    startTime: '',
+                    endTime: '',
+                    category: snapshot.category,
+                    workType: snapshot.workType,
+                    workTypeLocked: Boolean(snapshot.workType),
+                    includeTask: isExistingTaskLockedContext(snapshot.lockedContext)
+                      ? false
+                      : snapshot.includeTask !== false,
+                    description: snapshot.description,
+                    notes: snapshot.notes,
+                    dueDate: snapshot.dueDate,
+                    subjectId: snapshot.subjectId,
+                    linkedTaskId: snapshot.linkedTaskId,
+                    location: snapshot.location,
+                    lockedContext: snapshot.lockedContext,
+                    hideDragOption: true,
+                  });
+                }}
+                className="h-6 px-2 text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] rounded hover:bg-[#EAECEE] dark:hover:bg-[#232938] transition-colors cursor-pointer"
+              >
+                Type time
+              </button>
+              <button
+                type="button"
+                data-testid="cancel-placement-btn"
+                onClick={() => onCancelPlacement?.()}
+                className="h-6 px-2 text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] rounded hover:bg-[#EAECEE] dark:hover:bg-[#232938] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Week or Day Time-Grid (6:00 AM to 12:00 AM Midnight) */}
       {isLoading && events.length === 0 ? (
         <div className="space-y-2 py-3 flex-1" aria-busy="true">
@@ -1374,7 +1568,11 @@ export function CalendarOverview({
       ) : (
         <div
           className={`isolate flex-1 min-h-0 flex flex-col border border-[#E6E6E4] dark:border-[#232734] rounded-lg overflow-hidden bg-white dark:bg-[#0E1117] ${
-            isExpanded ? '' : 'max-h-[460px] sm:max-h-none'
+            isExpanded
+              ? ''
+              : isDayView
+              ? 'max-h-[520px] sm:max-h-[660px]'
+              : 'max-h-[460px] sm:max-h-none'
           }`}
           data-testid="calendar-time-grid"
         >
@@ -1387,7 +1585,7 @@ export function CalendarOverview({
             <div
               className="sticky top-0 z-20 grid border-b border-[#E6E6E4] dark:border-[#232734] bg-[#FAFAFA] dark:bg-[#13161E]"
               style={{
-                gridTemplateColumns: `56px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+                gridTemplateColumns: `${timeGutterWidthPx}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
               }}
             >
               <div className="border-r border-[#EAEAE8] dark:border-[#232734]" />
@@ -1406,8 +1604,12 @@ export function CalendarOverview({
                     key={key}
                     className="py-2 px-1 text-center border-r last:border-r-0 border-[#EAEAE8] dark:border-[#232734] min-w-0 transition-colors"
                   >
-                    <div className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA]">
-                      {day.toLocaleDateString([], { weekday: 'short' })}
+                    <div
+                      className={`font-medium text-[#52525B] dark:text-[#A1A1AA] ${
+                        isDayView ? 'text-xs' : 'text-[11px]'
+                      }`}
+                    >
+                      {day.toLocaleDateString([], { weekday: isDayView ? 'long' : 'short' })}
                     </div>
                     <button
                       type="button"
@@ -1415,7 +1617,9 @@ export function CalendarOverview({
                         setAnchorDate(day);
                         if (viewMode === 'week') setViewMode('day');
                       }}
-                      className={`mt-0.5 inline-flex items-center justify-center w-6 h-6 text-xs font-semibold rounded-full tabular-nums cursor-pointer transition-all ${
+                      className={`mt-0.5 inline-flex items-center justify-center font-semibold rounded-full tabular-nums cursor-pointer transition-all ${
+                        isDayView ? 'w-7 h-7 text-[13px]' : 'w-6 h-6 text-xs'
+                      } ${
                         isToday
                           ? 'bg-[#3F5E78] text-white dark:bg-[#6B8EAE] dark:text-[#0C0E13]'
                           : 'text-[#18181B] dark:text-[#F4F4F5] hover:bg-[#EEEEEC] dark:hover:bg-[#1E222D]'
@@ -1428,53 +1632,90 @@ export function CalendarOverview({
                       reminderEvents.length > 0 ||
                       dailyTasks.length > 0) && (
                       <div className="mt-1.5 space-y-1" data-testid={`day-reminders-${key}`}>
-                        {allDayEvents.slice(0, 3).map((ev) => (
-                          <button
-                            key={ev.id}
-                            type="button"
-                            onClick={() => {
-                              clearHoverPreview();
-                              setSelectedEvent(ev);
-                            }}
-                            onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
-                            onMouseLeave={clearHoverPreview}
-                            onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
-                            onBlur={clearHoverPreview}
-                            className="w-full text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] font-medium rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words"
-                          >
-                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
-                              {ev.title}
-                            </span>
-                          </button>
-                        ))}
-                        {reminderEvents.slice(0, 3).map((ev) => (
-                          <button
-                            key={ev.id}
-                            type="button"
-                            data-testid={`calendar-chip-${ev.id}`}
-                            onClick={() => {
-                              clearHoverPreview();
-                              setSelectedEvent(ev);
-                            }}
-                            onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
-                            onMouseLeave={clearHoverPreview}
-                            onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
-                            onBlur={clearHoverPreview}
-                            className="w-full flex items-start text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words"
-                          >
-                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
-                              {ev.title}
-                            </span>
-                          </button>
-                        ))}
+                        {allDayEvents.slice(0, 3).map((ev) => {
+                          const isCompleted = isCalendarEventCompleted(
+                            ev,
+                            calendarTasks,
+                            submissionAssignments,
+                            taskHistory
+                          );
+                          return (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              data-completed={isCompleted ? 'true' : undefined}
+                              onClick={() => {
+                                clearHoverPreview();
+                                setSelectedEvent(ev);
+                              }}
+                              onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                              onMouseLeave={clearHoverPreview}
+                              onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                              onBlur={clearHoverPreview}
+                              className={`w-full text-left leading-[1.25] font-medium rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words ${
+                                isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
+                              } ${isCompleted ? 'opacity-60' : ''}`}
+                            >
+                              <span
+                                className={`${isExpanded ? 'line-clamp-3' : 'line-clamp-2'} ${
+                                  isCompleted ? 'line-through decoration-[1.5px]' : ''
+                                }`}
+                              >
+                                {ev.title}
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {reminderEvents.slice(0, 3).map((ev) => {
+                          const isCompleted = isCalendarEventCompleted(
+                            ev,
+                            calendarTasks,
+                            submissionAssignments,
+                            taskHistory
+                          );
+                          return (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              data-testid={`calendar-chip-${ev.id}`}
+                              data-completed={isCompleted ? 'true' : undefined}
+                              onClick={() => {
+                                clearHoverPreview();
+                                setSelectedEvent(ev);
+                              }}
+                              onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                              onMouseLeave={clearHoverPreview}
+                              onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                              onBlur={clearHoverPreview}
+                              className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] hover:bg-[#E7E8EC] dark:hover:bg-[#242937] transition-all duration-150 active:scale-[0.98] cursor-pointer break-words ${
+                                isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
+                              } ${isCompleted ? 'opacity-60' : ''}`}
+                            >
+                              <span
+                                className={`${isExpanded ? 'line-clamp-3' : 'line-clamp-2'} ${
+                                  isCompleted ? 'line-through decoration-[1.5px]' : ''
+                                }`}
+                              >
+                                {ev.title}
+                              </span>
+                            </button>
+                          );
+                        })}
                         {dailyTasks.slice(0, 3).map((task) => (
                           <div
                             key={`vtask-${task.id}`}
                             data-testid={`calendar-vtask-${task.id}`}
+                            data-completed={task.completed ? 'true' : undefined}
                             title={task.title}
-                            className="w-full flex items-start text-left px-1.5 py-0.5 text-[10.5px] leading-[1.2] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] break-words"
+                            className={`w-full flex items-start text-left leading-[1.25] rounded bg-[#F2F3F5] dark:bg-[#1C202B] text-[#3F3F46] dark:text-[#D4D4D8] break-words ${
+                              isDayView ? 'px-2.5 py-1 text-xs' : 'px-1.5 py-0.5 text-[11px]'
+                            } ${task.completed ? 'opacity-60' : ''}`}
                           >
-                            <span className={isExpanded ? 'line-clamp-3' : 'line-clamp-2'}>
+                            <span
+                              className={`${isExpanded ? 'line-clamp-3' : 'line-clamp-2'} ${
+                                task.completed ? 'line-through decoration-[1.5px]' : ''
+                              }`}
+                            >
                               {task.title}
                             </span>
                           </div>
@@ -1490,29 +1731,35 @@ export function CalendarOverview({
             <div
               className={`grid relative ${activeInteraction ? 'select-none cursor-ns-resize' : ''}`}
               style={{
-                gridTemplateColumns: `56px repeat(${visibleDays.length}, minmax(0, 1fr))`,
+                gridTemplateColumns: `${timeGutterWidthPx}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
                 height: `${HOURS.length * hourHeightPx}px`,
               }}
             >
-              {/* Left Time Gutter */}
+              {/* Left Time Gutter — centered directly on each hour gridline */}
               <div className="relative border-r border-[#EAEAE8] dark:border-[#232734] select-none bg-white dark:bg-[#0E1117]">
-                {HOURS.map((hour) => (
-                  <div
+                {HOURS.map((hour, idx) => (
+                  <span
                     key={hour}
-                    style={{ height: `${hourHeightPx}px` }}
-                    className="pr-1.5 text-right text-[10.5px] font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums"
+                    data-testid={`calendar-hour-label-${hour}`}
+                    style={{
+                      top: hour === START_HOUR ? '4px' : `${idx * hourHeightPx}px`,
+                    }}
+                    className={`absolute right-2 leading-none text-right font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums ${
+                      isDayView ? 'text-[11.5px]' : 'text-[11px]'
+                    } ${
+                      hour === START_HOUR ? '' : '-translate-y-1/2'
+                    }`}
                   >
-                    <span
-                      className={`inline-block leading-none ${
-                        hour === START_HOUR ? 'pt-1' : '-translate-y-1.5'
-                      }`}
-                    >
-                      {formatHourLabel(hour)}
-                    </span>
-                  </div>
+                    {formatHourLabel(hour)}
+                  </span>
                 ))}
                 {isExpanded && (
-                  <span className="absolute right-1.5 bottom-0.5 text-[9.5px] font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums leading-none whitespace-nowrap">
+                  <span
+                    style={{ bottom: '2px' }}
+                    className={`absolute right-2 font-mono text-[#52525B] dark:text-[#A1A1AA] tabular-nums leading-none whitespace-nowrap ${
+                      isDayView ? 'text-[11px]' : 'text-[10px]'
+                    }`}
+                  >
                     {formatHourLabel(END_HOUR)}
                   </span>
                 )}
@@ -1546,10 +1793,15 @@ export function CalendarOverview({
                       <button
                         key={hour}
                         type="button"
+                        data-testid={`calendar-slot-${key}-${hour}`}
                         onClick={() => handleSlotClick(key, hour)}
                         aria-label={`Add event on ${key} at ${formatHourLabel(hour)}`}
                         style={{ height: `${hourHeightPx}px` }}
-                        className="block w-full border-b last:border-b-0 border-[#F2F2EF] dark:border-[#1B1F2A] hover:bg-[#F4F4F3]/70 dark:hover:bg-[#1B1F2A]/50 transition-colors cursor-pointer"
+                        className={`block w-full border-t first:border-t-0 border-[#F2F2EF] dark:border-[#1B1F2A] transition-colors ${
+                          placementDraft
+                            ? 'hover:bg-[#3F5E78]/10 dark:hover:bg-[#6B8EAE]/15 cursor-crosshair'
+                            : 'hover:bg-[#F4F4F3]/70 dark:hover:bg-[#1B1F2A]/50 cursor-pointer'
+                        }`}
                       />
                     ))}
 
@@ -1564,26 +1816,69 @@ export function CalendarOverview({
                         const approxHeight =
                           (heightPct / 100) * (HOURS.length * hourHeightPx);
                         const showSubtitle = approxHeight >= 34;
+                        const { titleClampClass, subtitleClampClass } =
+                          getCalendarBlockTextClamp(approxHeight, {
+                            isExpanded,
+                            isDayView,
+                          });
+                        const activePlacement = dragContextRef.current?.placement ?? placementDraft;
+                        const dragPalette = activePlacement
+                          ? activePlacement.workType === 'study'
+                            ? STUDY_LIGHTER_PALETTE[activePlacement.colorId] ?? STUDY_LIGHTER_PALETTE.default
+                            : CALM_EVENT_PALETTE[activePlacement.colorId] ?? CALM_EVENT_PALETTE['8']
+                          : null;
                         return (
                           <div
                             data-testid="calendar-drag-preview"
                             aria-hidden="true"
                             style={{
-                              top: `calc(${topPct}% + 1px)`,
-                              height: `calc(${heightPct}% - 2px)`,
-                              minHeight: '18px',
+                              top: `${topPct}%`,
+                              height: `calc(${heightPct}% - 1px)`,
+                              minHeight: '16px',
                               left: '2px',
                               right: '2px',
+                              ...(dragPalette ? { borderLeftColor: dragPalette.swatch } : {}),
                             }}
-                            className="absolute z-30 pointer-events-none px-1.5 py-0.5 rounded-[5px] border border-l-[3px] border-[#3F5E78] dark:border-[#8FB4D4] bg-[#3F5E78]/20 dark:bg-[#6B8EAE]/28 text-[#1E3A52] dark:text-[#E6F0F8] shadow-md overflow-hidden flex flex-col justify-start"
+                            className={`absolute z-30 pointer-events-none border border-l-[3px] shadow-md overflow-hidden flex flex-col justify-start gap-0.5 ${
+                              isDayView
+                                ? 'px-2.5 py-1 rounded-[6px]'
+                                : 'px-1.5 py-0.5 rounded-[5px]'
+                            } ${
+                              dragPalette
+                                ? `${dragPalette.bg} ${dragPalette.border} ${dragPalette.text}`
+                                : 'border-[#3F5E78] dark:border-[#8FB4D4] bg-[#3F5E78]/20 dark:bg-[#6B8EAE]/28 text-[#1E3A52] dark:text-[#E6F0F8]'
+                            }`}
                           >
-                            <span className="text-[10.5px] font-semibold leading-tight truncate">
-                              {showSubtitle
-                                ? '(No title)'
-                                : formatDragRangeLabel(startMin, endMin)}
-                            </span>
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              {activePlacement && dragPalette && renderEventSymbol(
+                                activePlacement.workType === 'assignment'
+                                  ? 'work'
+                                  : activePlacement.workType === 'study'
+                                  ? 'study'
+                                  : 'general',
+                                dragPalette.swatch,
+                                isDayView ? 'md' : 'sm'
+                              )}
+                              <span
+                                className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                  isDayView ? 'text-[13px]' : 'text-[11.5px]'
+                                }`}
+                              >
+                                {activePlacement
+                                  ? activePlacement.title || '(No title)'
+                                  : showSubtitle
+                                  ? '(No title)'
+                                  : formatDragRangeLabel(startMin, endMin)}
+                              </span>
+                            </div>
                             {showSubtitle && (
-                              <span className="text-[9.5px] font-mono tabular-nums opacity-90 truncate leading-tight">
+                              <span
+                                className={`font-mono tabular-nums opacity-90 leading-tight ${subtitleClampClass} ${
+                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
+                                } ${
+                                  isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
+                                }`}
+                              >
                                 {formatDragRangeLabel(startMin, endMin)} ·{' '}
                                 {formatDragDuration(durationMin)}
                               </span>
@@ -1602,6 +1897,12 @@ export function CalendarOverview({
                         const approxHeight =
                           (heightPct / 100) * (HOURS.length * hourHeightPx);
                         const showSubtitle = approxHeight >= 34;
+                        const { titleClampClass, subtitleClampClass } =
+                          getCalendarBlockTextClamp(approxHeight, {
+                            isExpanded,
+                            isDayView,
+                            hasResizeHandle: true,
+                          });
                         const colorId = pinnedDraftClass?.colorId ?? '8';
                         const activeWorkType = pinnedDraftClass?.workType;
                         const palette =
@@ -1620,14 +1921,22 @@ export function CalendarOverview({
                             data-testid="calendar-pinned-draft"
                             onPointerDown={(e) => startPinnedAdjust(e, 'move')}
                             style={{
-                              top: `calc(${topPct}% + 1px)`,
-                              height: `calc(${heightPct}% - 2px)`,
-                              minHeight: '22px',
+                              top: `${topPct}%`,
+                              height: `calc(${heightPct}% - 1px)`,
+                              minHeight: isDayView ? '24px' : '18px',
                               left: '2px',
                               right: '2px',
                               borderLeftColor: palette.swatch,
                             }}
-                            className={`absolute z-30 px-1.5 py-0.5 rounded-[5px] border border-l-[3px] shadow-lg ring-2 ring-[#3F5E78]/35 dark:ring-[#8FB4D4]/40 overflow-hidden flex flex-col justify-start cursor-grab active:cursor-grabbing select-none ${palette.bg} ${palette.border} ${palette.text}`}
+                            className={`absolute z-30 border border-l-[3px] shadow-lg ring-2 ring-[#3F5E78]/35 dark:ring-[#8FB4D4]/40 overflow-hidden flex flex-col justify-start gap-0.5 cursor-grab active:cursor-grabbing select-none ${
+                              isDayView
+                                ? approxHeight >= 52
+                                  ? 'px-2.5 pt-1.5 pb-3 rounded-[6px]'
+                                  : 'px-2.5 py-1 rounded-[6px]'
+                                : approxHeight >= 46
+                                ? 'px-1.5 pt-1 pb-3 rounded-[5px]'
+                                : 'px-1.5 py-0.5 rounded-[5px]'
+                            } ${palette.bg} ${palette.border} ${palette.text}`}
                           >
                             {/* Top resize handle */}
                             <div
@@ -1635,10 +1944,16 @@ export function CalendarOverview({
                               aria-hidden="true"
                               className="absolute inset-x-0 top-0 h-2 cursor-ns-resize"
                             />
-                            <div className="flex items-start gap-1 min-w-0">
-                              {renderEventSymbol(draftSymbolKind, palette.swatch, 'sm')}
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              {renderEventSymbol(
+                                draftSymbolKind,
+                                palette.swatch,
+                                isDayView ? 'md' : 'sm'
+                              )}
                               <span
-                                className={`text-[10.5px] leading-tight truncate min-w-0 ${
+                                className={`leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                  isDayView ? 'text-[13px]' : 'text-[11.5px]'
+                                } ${
                                   pinnedDraft.title.trim()
                                     ? 'font-semibold'
                                     : 'font-medium opacity-70 italic'
@@ -1651,7 +1966,13 @@ export function CalendarOverview({
                               </span>
                             </div>
                             {showSubtitle && (
-                              <span className="text-[9.5px] font-mono tabular-nums opacity-85 truncate leading-tight">
+                              <span
+                                className={`font-mono tabular-nums opacity-85 leading-tight ${subtitleClampClass} ${
+                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
+                                } ${
+                                  isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
+                                }`}
+                              >
                                 {formatDragRangeLabel(startMin, endMin)} ·{' '}
                                 {formatDragDuration(durationMin)}
                               </span>
@@ -1682,6 +2003,14 @@ export function CalendarOverview({
                         const totalMin = GRID_END_MIN - GRID_START_MIN;
                         const topPct = ((clampedStart - GRID_START_MIN) / totalMin) * 100;
                         const heightPct = ((clampedEnd - clampedStart) / totalMin) * 100;
+                        const approxHeight =
+                          (heightPct / 100) * (HOURS.length * hourHeightPx);
+                        const showSubtitle = approxHeight >= 34;
+                        const { titleClampClass, subtitleClampClass } =
+                          getCalendarBlockTextClamp(approxHeight, {
+                            isExpanded,
+                            isDayView,
+                          });
                         const colorId = externalDraftPreview.colorId ?? '8';
                         const palette =
                           externalDraftPreview.workType === 'study'
@@ -1692,21 +2021,37 @@ export function CalendarOverview({
                             data-testid="calendar-external-draft"
                             aria-hidden="true"
                             style={{
-                              top: `calc(${topPct}% + 1px)`,
-                              height: `calc(${heightPct}% - 2px)`,
-                              minHeight: '22px',
+                              top: `${topPct}%`,
+                              height: `calc(${heightPct}% - 1px)`,
+                              minHeight: isDayView ? '24px' : '18px',
                               left: '2px',
                               right: '2px',
                               borderLeftColor: palette.swatch,
                             }}
-                            className={`absolute z-20 pointer-events-none px-1.5 py-0.5 rounded-[5px] border border-dashed border-l-[3px] shadow-sm opacity-90 overflow-hidden flex flex-col justify-start ${palette.bg} ${palette.border} ${palette.text}`}
+                            className={`absolute z-20 pointer-events-none border border-dashed border-l-[3px] shadow-sm opacity-90 overflow-hidden flex flex-col justify-start gap-0.5 ${
+                              isDayView
+                                ? 'px-2.5 py-1 rounded-[6px]'
+                                : 'px-1.5 py-0.5 rounded-[5px]'
+                            } ${palette.bg} ${palette.border} ${palette.text}`}
                           >
-                            <span className="text-[10.5px] font-semibold leading-tight truncate">
+                            <span
+                              className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                isDayView ? 'text-[13px]' : 'text-[11.5px]'
+                              }`}
+                            >
                               {externalDraftPreview.title.trim() || '(No title)'}
                             </span>
-                            <span className="text-[9.5px] font-mono tabular-nums opacity-85 truncate leading-tight">
-                              {formatDragRangeLabel(clampedStart, clampedEnd)}
-                            </span>
+                            {showSubtitle && (
+                              <span
+                                className={`font-mono tabular-nums opacity-85 leading-tight ${subtitleClampClass} ${
+                                  subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
+                                } ${
+                                  isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
+                                }`}
+                              >
+                                {formatDragRangeLabel(clampedStart, clampedEnd)}
+                              </span>
+                            )}
                           </div>
                         );
                       })()}
@@ -1725,6 +2070,12 @@ export function CalendarOverview({
                     {positioned.map((pos) => {
                       const ev = pos.event;
                       const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
+                      const isCompleted = isCalendarEventCompleted(
+                        ev,
+                        calendarTasks,
+                        submissionAssignments,
+                        taskHistory
+                      );
                       const isStudyTint = evDisplay.symbolKind === 'study';
                       const palette = isStudyTint
                         ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
@@ -1736,39 +2087,59 @@ export function CalendarOverview({
                       const timeLabel = formatCompactEventTime(ev);
                       const fullTimeLabel = formatEventTimeRange(ev);
                       const approxHeightPx =
-                        (pos.heightPct / 100) * (HOURS.length * hourHeightPx) - 2;
+                        (pos.heightPct / 100) * (HOURS.length * hourHeightPx) - 1;
                       const effectiveHeightPx = Math.max(
                         approxHeightPx,
-                        isExpanded ? 42 : 24
+                        isExpanded || isDayView ? 24 : 18
                       );
-                      const showSecondLine = isExpanded || effectiveHeightPx >= 34;
-                      const titleClampClass =
-                        isExpanded && effectiveHeightPx >= 96
-                          ? 'line-clamp-5'
-                          : effectiveHeightPx >= 72
-                          ? 'line-clamp-3'
-                          : effectiveHeightPx >= 48
-                          ? 'line-clamp-2'
-                          : 'line-clamp-1';
+                      const showSecondLine =
+                        isExpanded || isDayView
+                          ? effectiveHeightPx >= 38
+                          : effectiveHeightPx >= 34;
+                      const showInlineTimeInDay =
+                        isDayView && !showSecondLine && Boolean(timeLabel);
+                      const { titleClampClass, subtitleClampClass } =
+                        getCalendarBlockTextClamp(effectiveHeightPx, {
+                          isExpanded,
+                          isDayView,
+                        });
                       const alignTop = effectiveHeightPx >= 46;
+                      const dayMetaText =
+                        isDayView && ev.location
+                          ? `${timeLabel} · ${ev.location}`
+                          : timeLabel;
 
                       return (
                         <div
                           key={ev.id}
                           role="button"
-                          tabIndex={0}
+                          tabIndex={placementDraft ? -1 : 0}
                           data-testid={`calendar-event-${ev.id}`}
-                          aria-label={`${evDisplay.displayTitle}, ${fullTimeLabel}`}
-                          onPointerDown={(e) => e.stopPropagation()}
+                          data-completed={isCompleted ? 'true' : undefined}
+                          aria-label={`${evDisplay.displayTitle}, ${fullTimeLabel}${
+                            isCompleted ? ' (completed)' : ''
+                          }`}
+                          onPointerDown={(e) => {
+                            if (placementDraft) return;
+                            e.stopPropagation();
+                          }}
                           onClick={() => {
+                            if (placementDraft) return;
                             clearHoverPreview();
                             setSelectedEvent(ev);
                           }}
-                          onMouseEnter={(e) => showHoverPreview(ev, e.currentTarget)}
+                          onMouseEnter={(e) => {
+                            if (placementDraft) return;
+                            showHoverPreview(ev, e.currentTarget);
+                          }}
                           onMouseLeave={clearHoverPreview}
-                          onFocus={(e) => showHoverPreview(ev, e.currentTarget)}
+                          onFocus={(e) => {
+                            if (placementDraft) return;
+                            showHoverPreview(ev, e.currentTarget);
+                          }}
                           onBlur={clearHoverPreview}
                           onKeyDown={(e) => {
+                            if (placementDraft) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
                               clearHoverPreview();
@@ -1776,38 +2147,81 @@ export function CalendarOverview({
                             }
                           }}
                           style={{
-                            top: `calc(${pos.topPct}% + 1px)`,
-                            height: `calc(${pos.heightPct}% - 2px)`,
-                            minHeight: isExpanded ? '42px' : '24px',
+                            top: `${pos.topPct}%`,
+                            height: `calc(${pos.heightPct}% - 1px)`,
+                            minHeight: isExpanded || isDayView ? '24px' : '18px',
                             left: `calc(${leftPct}% + 2px)`,
                             width: `calc(${widthPct}% - 4px)`,
                             borderLeftColor: palette.swatch,
                           }}
-                          className={`group/ev absolute z-10 text-left px-1.5 rounded-[5px] border border-l-[3px] overflow-hidden flex flex-col transition-[transform,box-shadow,filter] duration-150 ease-out cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985] ${
-                            alignTop ? 'justify-start py-1 gap-0.5' : 'justify-center py-0.5 gap-[1px]'
+                          className={`group/ev absolute z-10 text-left border border-l-[3px] overflow-hidden flex flex-col transition-[transform,box-shadow,filter,opacity] duration-150 ease-out ${
+                            isDayView
+                              ? 'px-2.5 rounded-[6px]'
+                              : 'px-1.5 rounded-[5px]'
+                          } ${
+                            placementDraft
+                              ? isCompleted
+                                ? 'pointer-events-none opacity-55'
+                                : 'pointer-events-none opacity-80'
+                              : isCompleted
+                              ? 'opacity-60 cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]'
+                              : 'cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]'
+                          } ${
+                            alignTop
+                              ? isDayView
+                                ? 'justify-start py-1.5 gap-0.5'
+                                : 'justify-start py-1 gap-0.5'
+                              : 'justify-center py-0.5 gap-[1px]'
                           } ${palette.bg} ${palette.border} ${palette.text}`}
                         >
-                          <div className="flex items-start gap-1 min-w-0">
+                          <div className="flex items-start gap-1.5 min-w-0">
                             {renderEventSymbol(
                               evDisplay.symbolKind,
                               palette.swatch,
-                              isExpanded ? 'md' : 'sm'
+                              isExpanded || isDayView ? 'md' : 'sm'
                             )}
                             <span
-                              className={`font-semibold leading-[1.18] break-words min-w-0 ${titleClampClass} ${
-                                isExpanded ? 'text-[11.5px]' : 'text-[10.5px]'
+                              className={`font-semibold leading-[1.2] break-words min-w-0 ${titleClampClass} ${
+                                isCompleted ? 'line-through decoration-[1.5px]' : ''
+                              } ${
+                                isDayView
+                                  ? isExpanded
+                                    ? 'text-[14px]'
+                                    : 'text-[13px]'
+                                  : isExpanded
+                                  ? 'text-[12.5px]'
+                                  : 'text-[11.5px]'
                               }`}
                             >
                               {evDisplay.displayTitle}
                             </span>
+                            {showInlineTimeInDay && (
+                              <span
+                                className={`ml-auto shrink-0 font-mono opacity-80 tabular-nums leading-tight self-center ${
+                                  isCompleted ? 'line-through' : ''
+                                } ${
+                                  isExpanded ? 'text-xs' : 'text-[11.5px]'
+                                }`}
+                              >
+                                {dayMetaText}
+                              </span>
+                            )}
                           </div>
                           {showSecondLine && (
                             <div
-                              className={`font-mono opacity-80 truncate tabular-nums leading-tight ${
-                                isExpanded ? 'text-[10px]' : 'text-[9.5px]'
+                              className={`font-mono opacity-80 tabular-nums leading-tight ${subtitleClampClass} ${
+                                subtitleClampClass === 'line-clamp-2' ? 'break-words' : ''
+                              } ${isCompleted ? 'line-through' : ''} ${
+                                isDayView
+                                  ? isExpanded
+                                    ? 'text-xs'
+                                    : 'text-[11.5px]'
+                                  : isExpanded
+                                  ? 'text-[11px]'
+                                  : 'text-[10.5px]'
                               }`}
                             >
-                              {timeLabel}
+                              {dayMetaText}
                             </div>
                           )}
                         </div>
@@ -1904,6 +2318,12 @@ export function CalendarOverview({
       {/* Event Detail Popover */}
       {selectedEvent && (() => {
         const selDisplay = resolveEventDisplay(selectedEvent, modules, calendarTasks);
+        const isSelCompleted = isCalendarEventCompleted(
+          selectedEvent,
+          calendarTasks,
+          submissionAssignments,
+          taskHistory
+        );
         const selPalette =
           selDisplay.symbolKind === 'study'
             ? STUDY_LIGHTER_PALETTE[selectedEvent.colorId ?? 'default'] ??
@@ -1921,7 +2341,11 @@ export function CalendarOverview({
             <div className="min-w-0">
               <div className="flex items-start gap-2">
                 {renderEventSymbol(selDisplay.symbolKind, selPalette.swatch, 'md')}
-                <h3 className="text-sm font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words">
+                <h3
+                  className={`text-sm font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words ${
+                    isSelCompleted ? 'line-through opacity-70' : ''
+                  }`}
+                >
                   {selDisplay.displayTitle}
                 </h3>
               </div>
@@ -2013,6 +2437,12 @@ export function CalendarOverview({
       ? (() => {
           const ev = hoveredPreview.event;
           const evDisplay = resolveEventDisplay(ev, modules, calendarTasks);
+          const isHoverCompleted = isCalendarEventCompleted(
+            ev,
+            calendarTasks,
+            submissionAssignments,
+            taskHistory
+          );
           const posStyle = getHoverCardStyle(hoveredPreview.rect);
           const palette =
             evDisplay.symbolKind === 'study'
@@ -2030,7 +2460,11 @@ export function CalendarOverview({
             >
               <div className="flex items-start gap-2">
                 {renderEventSymbol(evDisplay.symbolKind, palette.swatch, 'md')}
-                <p className="text-[12.5px] font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words">
+                <p
+                  className={`text-[12.5px] font-semibold text-[#18181B] dark:text-[#F4F4F5] leading-snug break-words ${
+                    isHoverCompleted ? 'line-through opacity-70' : ''
+                  }`}
+                >
                   {evDisplay.displayTitle}
                 </p>
               </div>
@@ -2084,7 +2518,7 @@ export function CalendarOverview({
               desktopStyle = { top: -9999, left: -9999, opacity: 0, pointerEvents: 'none' };
             } else {
               const popW = 316;
-              const popH = popoverRef.current?.offsetHeight || 308;
+              const popH = popoverRef.current?.offsetHeight || (isStudy ? 316 : 280);
               const vw = window.innerWidth;
               const vh = window.innerHeight;
               const margin = 12;
@@ -2159,8 +2593,10 @@ export function CalendarOverview({
                 ? {
                     ...prev,
                     category: nextCategory,
-                    categoryLocked: true,
-                    includeTask: nextCategory === 'study_uni' ? true : prev.includeTask,
+                    subjectId: nextCategory === 'daily_life' ? undefined : prev.subjectId,
+                    includeTask: isExistingTaskLockedContext(prev.lockedContext)
+                      ? false
+                      : true,
                   }
                 : prev
             );
@@ -2172,10 +2608,26 @@ export function CalendarOverview({
                 ? {
                     ...prev,
                     category: 'study_uni',
-                    categoryLocked: true,
                     workType: nextWorkType,
                     workTypeLocked: true,
-                    includeTask: true,
+                    includeTask: isExistingTaskLockedContext(prev.lockedContext)
+                      ? false
+                      : true,
+                  }
+                : prev
+            );
+          };
+
+          const handleSelectSubject = (nextSubjectIdRaw: string) => {
+            setPinnedDraft((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    category: 'study_uni',
+                    subjectId: nextSubjectIdRaw || undefined,
+                    includeTask: isExistingTaskLockedContext(prev.lockedContext)
+                      ? false
+                      : true,
                   }
                 : prev
             );
@@ -2268,11 +2720,11 @@ export function CalendarOverview({
                 </div>
 
                 {isStudy && (
-                  <div className="flex items-center gap-2">
+                  <div className="space-y-2">
                     <div
                       role="radiogroup"
                       aria-label="Study block symbol"
-                      className="flex-1 grid grid-cols-2 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
+                      className="grid grid-cols-2 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
                     >
                       {(
                         [
@@ -2310,10 +2762,31 @@ export function CalendarOverview({
                         );
                       })}
                     </div>
-                    {pinnedDraftClass.matchedSubject && (
-                      <span className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] truncate max-w-[92px] shrink-0">
-                        {pinnedDraftClass.matchedSubject.code}
-                      </span>
+
+                    {moduleSubjects.length > 0 && (
+                      <select
+                        aria-label="Subject"
+                        data-testid="quick-subject-select"
+                        value={pinnedDraft.subjectId ?? ''}
+                        onChange={(e) => handleSelectSubject(e.target.value)}
+                        className="w-full h-8 px-2 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#13161E] border border-[#E4E4E7] dark:border-[#303647] rounded-md focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
+                      >
+                        <option value="">
+                          {pinnedDraftClass.matchedSubject && !pinnedDraft.subjectId
+                            ? `Auto · ${formatSubjectDisplayLabel(pinnedDraftClass.matchedSubject).primary}`
+                            : 'Auto-detect subject'}
+                        </option>
+                        {moduleSubjects.map((sub) => {
+                          const label = formatSubjectDisplayLabel(sub);
+                          return (
+                            <option key={sub.id} value={sub.id}>
+                              {label.secondary
+                                ? `${label.primary} · ${label.secondary}`
+                                : label.primary}
+                            </option>
+                          );
+                        })}
+                      </select>
                     )}
                   </div>
                 )}
@@ -2355,31 +2828,6 @@ export function CalendarOverview({
                   </div>
                 </div>
 
-                {isStudy ? (
-                  <div
-                    data-testid="quick-study-todo-locked"
-                    className="flex items-center gap-1.5 text-[11.5px] text-[#52525B] dark:text-[#A1A1AA]"
-                  >
-                    <Check className="w-3.5 h-3.5 text-[#2B5B9E] dark:text-[#8FB4D4] shrink-0" />
-                    <span>Added to Calendar &amp; Study &amp; Work list</span>
-                  </div>
-                ) : (
-                  <label className="flex items-center gap-2 text-xs text-[#52525B] dark:text-[#A1A1AA] cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={pinnedDraft.includeTask}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setPinnedDraft((prev) =>
-                          prev ? { ...prev, includeTask: checked } : prev
-                        );
-                      }}
-                      className="h-3.5 w-3.5 rounded border-[#D4D4D8] dark:border-[#3F3F46] accent-[#18181B] dark:accent-[#3F5E78]"
-                    />
-                    <span>Also add to Daily Uni Life list</span>
-                  </label>
-                )}
-
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]">
                   <button
                     type="button"
@@ -2397,11 +2845,12 @@ export function CalendarOverview({
                       Cancel
                     </button>
                     <button
+                      ref={saveButtonRef}
                       type="submit"
-                      disabled={isSavingQuickDraft}
-                      className="h-7 px-3 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      data-testid="quick-save-btn"
+                      className="h-7 px-3 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90 cursor-pointer"
                     >
-                      {isSavingQuickDraft ? 'Saving…' : 'Save'}
+                      Save
                     </button>
                   </div>
                 </div>

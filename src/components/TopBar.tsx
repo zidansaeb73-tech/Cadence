@@ -30,7 +30,7 @@ export function TopBar({
 
   return (
     <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#13161E]/90 backdrop-blur-md border-b border-[#E5E5E3] dark:border-[#232734] pt-[env(safe-area-inset-top)]">
-      <div className="max-w-[1760px] mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 xl:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="max-w-[1620px] mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 xl:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4">
         {/* Left: Cadence Home Button */}
         <div className="flex items-center min-w-0">
           <button

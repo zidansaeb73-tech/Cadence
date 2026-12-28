@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarPlus,
   Check,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
@@ -51,11 +52,28 @@ interface CanvasAssignmentsProps {
   onUpdateAssignmentNote: (assignmentId: string, note: string) => void;
   onDeleteAssignment: (assignmentId: string) => void;
   onAddManualExam: (exam: Omit<ExamItem, 'id' | 'source'>) => void;
+  onUpdateExam?: (examId: string, exam: Omit<ExamItem, 'id' | 'source'>) => void;
   onDeleteExam: (examId: string) => void;
 }
 
 type CanvasPanelTab = 'assignments' | 'exams';
 type ExamFilterTab = 'normal' | 'retakes';
+
+const CUSTOM_COURSE_VALUE = '__custom__';
+
+function toDateTimeLocalValue(raw: string): string {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return raw;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    const prefix = raw.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+    return prefix ? prefix[1] : '';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(
+    parsed.getDate()
+  )}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
 
 export function CanvasAssignments({
   assignments,
@@ -75,6 +93,7 @@ export function CanvasAssignments({
   onUpdateAssignmentNote,
   onDeleteAssignment,
   onAddManualExam,
+  onUpdateExam,
   onDeleteExam,
 }: CanvasAssignmentsProps) {
   const [activeTab, setActiveTab] = useState<CanvasPanelTab>('assignments');
@@ -118,11 +137,21 @@ export function CanvasAssignments({
 
   // Manual add exam state
   const [isAddingExam, setIsAddingExam] = useState(false);
-  const [newExamCourse, setNewExamCourse] = useState('');
+  const [newExamSubjectKey, setNewExamSubjectKey] = useState<string>(CUSTOM_COURSE_VALUE);
+  const [newExamCustomCourse, setNewExamCustomCourse] = useState('');
   const [newExamTitle, setNewExamTitle] = useState('');
   const [newExamDateTime, setNewExamDateTime] = useState('');
   const [newExamLocation, setNewExamLocation] = useState('');
   const [newExamRetake, setNewExamRetake] = useState(false);
+
+  // Inline edit exam state (supports overriding manual, Canvas, and TimeEdit-detected exams)
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [editExamSubjectKey, setEditExamSubjectKey] = useState<string>(CUSTOM_COURSE_VALUE);
+  const [editExamCustomCourse, setEditExamCustomCourse] = useState('');
+  const [editExamTitle, setEditExamTitle] = useState('');
+  const [editExamDateTime, setEditExamDateTime] = useState('');
+  const [editExamLocation, setEditExamLocation] = useState('');
+  const [editExamRetake, setEditExamRetake] = useState(false);
 
   const toggleExpand = (item: CanvasAssignmentItem) => {
     setExpandedIds((prev) => {
@@ -287,25 +316,106 @@ export function CanvasAssignments({
     setIsAddingAssignment(false);
   };
 
+  const resolveExamCourseSelection = (
+    subjectKey: string,
+    customInput: string
+  ): { courseCode: string; courseName: string; subjectId?: string } => {
+    if (subjectKey !== CUSTOM_COURSE_VALUE) {
+      const found = moduleSubjects.find((s) => s.id === subjectKey);
+      if (found) {
+        return {
+          courseCode: found.code,
+          courseName: found.name,
+          subjectId: found.id,
+        };
+      }
+    }
+    const raw = customInput.trim() || 'EXAM';
+    const rawLower = raw.toLowerCase();
+    const matchedByText = moduleSubjects.find(
+      (s) =>
+        s.code.trim().toLowerCase() === rawLower ||
+        s.name.trim().toLowerCase() === rawLower
+    );
+    if (matchedByText) {
+      return {
+        courseCode: matchedByText.code,
+        courseName: matchedByText.name,
+        subjectId: matchedByText.id,
+      };
+    }
+    return {
+      courseCode: raw.toUpperCase(),
+      courseName: raw,
+      subjectId: undefined,
+    };
+  };
+
   const handleCreateManualExam = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newExamTitle.trim()) return;
-    const code = (newExamCourse.trim() || 'EXAM').toUpperCase();
+    const resolvedCourse = resolveExamCourseSelection(
+      newExamSubjectKey,
+      newExamCustomCourse
+    );
     onAddManualExam({
-      courseCode: code,
-      courseName: code,
+      courseCode: resolvedCourse.courseCode,
+      courseName: resolvedCourse.courseName,
       title: newExamTitle.trim(),
       dateTime: newExamDateTime,
       location: newExamLocation.trim() || undefined,
       isRetake: newExamRetake,
+      subjectId: resolvedCourse.subjectId,
     });
     setExamFilter(newExamRetake ? 'retakes' : 'normal');
-    setNewExamCourse('');
+    setNewExamSubjectKey(moduleSubjects[0]?.id ?? CUSTOM_COURSE_VALUE);
+    setNewExamCustomCourse('');
     setNewExamTitle('');
     setNewExamDateTime('');
     setNewExamLocation('');
     setNewExamRetake(false);
     setIsAddingExam(false);
+  };
+
+  const startEditingExam = (exam: ExamItem) => {
+    const matched = matchSubjectInModules(
+      `${exam.courseCode} ${exam.courseName} ${exam.title}`,
+      modules,
+      exam.subjectId
+    );
+    setIsAddingExam(false);
+    setEditingExamId(exam.id);
+    if (matched) {
+      setEditExamSubjectKey(matched.subject.id);
+      setEditExamCustomCourse('');
+    } else {
+      setEditExamSubjectKey(CUSTOM_COURSE_VALUE);
+      setEditExamCustomCourse(exam.courseCode || exam.courseName || '');
+    }
+    setEditExamTitle(exam.title);
+    setEditExamDateTime(toDateTimeLocalValue(exam.dateTime));
+    setEditExamLocation(exam.location ?? '');
+    setEditExamRetake(Boolean(exam.isRetake));
+  };
+
+  const handleSaveEditedExam = (e: React.FormEvent, examId: string) => {
+    e.preventDefault();
+    if (!editExamTitle.trim() || !onUpdateExam) return;
+    const resolvedCourse = resolveExamCourseSelection(
+      editExamSubjectKey,
+      editExamCustomCourse
+    );
+    onUpdateExam(examId, {
+      courseCode: resolvedCourse.courseCode,
+      courseName: resolvedCourse.courseName,
+      title: editExamTitle.trim(),
+      dateTime: editExamDateTime,
+      location: editExamLocation.trim() || undefined,
+      isRetake: editExamRetake,
+      subjectId: resolvedCourse.subjectId,
+    });
+    setExamFilter(editExamRetake ? 'retakes' : 'normal');
+    setEditingExamId(null);
   };
 
   return (
@@ -621,8 +731,8 @@ export function CanvasAssignments({
                                     data-testid={`upcoming-schedule-assignment-${item.id}`}
                                     onClick={() => onScheduleStudyBlock(item)}
                                     aria-label={`Schedule work session for "${item.title}"`}
-                                    title="Schedule work session"
-                                    className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-50 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity shrink-0 cursor-pointer"
+                                    title={`Work on ${item.title}`}
+                                    className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-75 sm:opacity-70 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity shrink-0 cursor-pointer"
                                   >
                                     <CalendarPlus className="w-3.5 h-3.5" />
                                   </button>
@@ -775,8 +885,8 @@ export function CanvasAssignments({
                               <button
                                 type="button"
                                 onClick={() => onScheduleStudyBlock(item)}
-                                aria-label={`Schedule work block for "${item.title}"`}
-                                title="Schedule work session"
+                                aria-label={`Schedule work session for "${item.title}"`}
+                                title={`Work on ${item.title}`}
                                 className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-60 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity shrink-0 cursor-pointer"
                               >
                                 <CalendarPlus className="w-3.5 h-3.5" />
@@ -978,6 +1088,7 @@ export function CanvasAssignments({
               <button
                 type="button"
                 role="tab"
+                data-testid="exam-filter-normal"
                 aria-selected={examFilter === 'normal'}
                 onClick={() => setExamFilter('normal')}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
@@ -991,6 +1102,7 @@ export function CanvasAssignments({
               <button
                 type="button"
                 role="tab"
+                data-testid="exam-filter-retakes"
                 aria-selected={examFilter === 'retakes'}
                 onClick={() => setExamFilter('retakes')}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
@@ -1006,9 +1118,22 @@ export function CanvasAssignments({
             {!readOnly && (
               <button
                 type="button"
+                data-testid="toggle-add-exam-btn"
                 onClick={() => {
-                  setNewExamRetake(examFilter === 'retakes');
-                  setIsAddingExam((v) => !v);
+                  setIsAddingExam((v) => {
+                    const next = !v;
+                    if (next) {
+                      setEditingExamId(null);
+                      setNewExamRetake(examFilter === 'retakes');
+                      setNewExamSubjectKey((cur) =>
+                        cur !== CUSTOM_COURSE_VALUE &&
+                        moduleSubjects.some((s) => s.id === cur)
+                          ? cur
+                          : moduleSubjects[0]?.id ?? CUSTOM_COURSE_VALUE
+                      );
+                    }
+                    return next;
+                  });
                 }}
                 aria-label={isAddingExam ? 'Cancel adding exam' : 'Add exam'}
                 className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] rounded-md transition-all duration-150 active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
@@ -1022,25 +1147,55 @@ export function CanvasAssignments({
           {!readOnly && isAddingExam && (
             <form
               onSubmit={handleCreateManualExam}
+              data-testid="manual-exam-form"
               className="cadence-panel-in p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2A2F3D] space-y-2.5"
             >
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={newExamCourse}
-                  onChange={(e) => setNewExamCourse(e.target.value)}
-                  placeholder="Course"
-                  aria-label="Exam course code"
-                  className="sm:col-span-1 h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
-                />
+                <div className="sm:col-span-1 flex flex-col gap-1.5">
+                  <select
+                    data-testid="exam-course-select"
+                    value={
+                      moduleSubjects.length === 0
+                        ? CUSTOM_COURSE_VALUE
+                        : newExamSubjectKey
+                    }
+                    onChange={(e) => setNewExamSubjectKey(e.target.value)}
+                    aria-label="Exam course or subject"
+                    className="h-10 sm:h-8 px-2 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78] cursor-pointer"
+                  >
+                    {moduleSubjects.map((sub) => {
+                      const label = formatSubjectDisplayLabel(sub);
+                      return (
+                        <option key={sub.id} value={sub.id}>
+                          {label.secondary
+                            ? `${label.primary} · ${label.secondary}`
+                            : label.primary}
+                        </option>
+                      );
+                    })}
+                    <option value={CUSTOM_COURSE_VALUE}>Other / Custom course…</option>
+                  </select>
+                  {(moduleSubjects.length === 0 ||
+                    newExamSubjectKey === CUSTOM_COURSE_VALUE) && (
+                    <input
+                      type="text"
+                      data-testid="exam-custom-course-input"
+                      value={newExamCustomCourse}
+                      onChange={(e) => setNewExamCustomCourse(e.target.value)}
+                      placeholder="Course code or name"
+                      aria-label="Custom exam course"
+                      className="h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
+                    />
+                  )}
+                </div>
                 <input
                   type="text"
                   required
                   value={newExamTitle}
                   onChange={(e) => setNewExamTitle(e.target.value)}
-                  placeholder="Title"
+                  placeholder="Exam title"
                   aria-label="Exam title"
-                  className="sm:col-span-2 h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
+                  className="sm:col-span-2 h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78] self-start"
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1056,7 +1211,7 @@ export function CanvasAssignments({
                   type="text"
                   value={newExamLocation}
                   onChange={(e) => setNewExamLocation(e.target.value)}
-                  placeholder="Room"
+                  placeholder="Room (optional)"
                   aria-label="Exam location"
                   className="h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
                 />
@@ -1066,6 +1221,7 @@ export function CanvasAssignments({
                   <span className="relative inline-flex items-center justify-center w-4 h-4 shrink-0">
                     <input
                       type="checkbox"
+                      data-testid="exam-retake-checkbox"
                       checked={newExamRetake}
                       onChange={(e) => setNewExamRetake(e.target.checked)}
                       className="peer appearance-none w-4 h-4 rounded-[5px] border border-[#C8C8CC] dark:border-[#3A4052] bg-white dark:bg-[#191D26] checked:bg-[#27272A] dark:checked:bg-[#5B7E9B] checked:border-[#27272A] dark:checked:border-[#5B7E9B] focus-visible:outline-2 focus-visible:outline-[#3F5E78] focus-visible:outline-offset-1 transition-colors cursor-pointer"
@@ -1110,10 +1266,135 @@ export function CanvasAssignments({
                   matched?.subject,
                   matched?.module
                 );
+                const isEditing = !readOnly && editingExamId === exam.id;
+
+                if (isEditing) {
+                  return (
+                    <li
+                      key={exam.id}
+                      className="py-2.5 first:pt-1 last:pb-0"
+                    >
+                      <form
+                        onSubmit={(e) => handleSaveEditedExam(e, exam.id)}
+                        data-testid={`edit-exam-form-${exam.id}`}
+                        className="cadence-panel-in p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#D4D4D8] dark:border-[#343B4D] space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="sm:col-span-1 flex flex-col gap-1.5">
+                            <select
+                              data-testid="edit-exam-course-select"
+                              value={
+                                moduleSubjects.length === 0
+                                  ? CUSTOM_COURSE_VALUE
+                                  : editExamSubjectKey
+                              }
+                              onChange={(e) => setEditExamSubjectKey(e.target.value)}
+                              aria-label="Edit exam course or subject"
+                              className="h-10 sm:h-8 px-2 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78] cursor-pointer"
+                            >
+                              {moduleSubjects.map((sub) => {
+                                const label = formatSubjectDisplayLabel(sub);
+                                return (
+                                  <option key={sub.id} value={sub.id}>
+                                    {label.secondary
+                                      ? `${label.primary} · ${label.secondary}`
+                                      : label.primary}
+                                  </option>
+                                );
+                              })}
+                              <option value={CUSTOM_COURSE_VALUE}>
+                                Other / Custom course…
+                              </option>
+                            </select>
+                            {(moduleSubjects.length === 0 ||
+                              editExamSubjectKey === CUSTOM_COURSE_VALUE) && (
+                              <input
+                                type="text"
+                                data-testid="edit-exam-custom-course-input"
+                                value={editExamCustomCourse}
+                                onChange={(e) =>
+                                  setEditExamCustomCourse(e.target.value)
+                                }
+                                placeholder="Course code or name"
+                                aria-label="Custom exam course"
+                                className="h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
+                              />
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            required
+                            data-testid="edit-exam-title-input"
+                            value={editExamTitle}
+                            onChange={(e) => setEditExamTitle(e.target.value)}
+                            placeholder="Exam title"
+                            aria-label="Edit exam title"
+                            className="sm:col-span-2 h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78] self-start"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="datetime-local"
+                            required
+                            value={editExamDateTime}
+                            onChange={(e) => setEditExamDateTime(e.target.value)}
+                            aria-label="Edit exam date and time"
+                            className="h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs font-mono text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
+                          />
+                          <input
+                            type="text"
+                            value={editExamLocation}
+                            onChange={(e) => setEditExamLocation(e.target.value)}
+                            placeholder="Room (optional)"
+                            aria-label="Edit exam location"
+                            className="h-10 sm:h-8 px-2.5 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-white dark:bg-[#13161E] border border-[#D4D4D8] dark:border-[#2C3140] rounded-md focus:outline-none focus:border-[#3F5E78]"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 text-xs text-[#3F3F46] dark:text-[#D4D4D8] cursor-pointer">
+                            <span className="relative inline-flex items-center justify-center w-4 h-4 shrink-0">
+                              <input
+                                type="checkbox"
+                                data-testid="edit-exam-retake-checkbox"
+                                checked={editExamRetake}
+                                onChange={(e) => setEditExamRetake(e.target.checked)}
+                                className="peer appearance-none w-4 h-4 rounded-[5px] border border-[#C8C8CC] dark:border-[#3A4052] bg-white dark:bg-[#191D26] checked:bg-[#27272A] dark:checked:bg-[#5B7E9B] checked:border-[#27272A] dark:checked:border-[#5B7E9B] focus-visible:outline-2 focus-visible:outline-[#3F5E78] focus-visible:outline-offset-1 transition-colors cursor-pointer"
+                              />
+                              <Check
+                                aria-hidden="true"
+                                strokeWidth={3}
+                                className="pointer-events-none absolute w-2.5 h-2.5 text-white opacity-0 peer-checked:opacity-100 transition-opacity"
+                              />
+                            </span>
+                            <span>Retake</span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingExamId(null)}
+                              className="h-10 sm:h-8 px-3 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] bg-white dark:bg-[#1B1F2A] border border-[#E4E4E7] dark:border-[#2C3140] rounded-md cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              data-testid="save-edit-exam-btn"
+                              className="h-10 sm:h-8 px-4 sm:px-3 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:bg-[#27272A] dark:hover:bg-[#4B6E8C] cursor-pointer"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    </li>
+                  );
+                }
 
                 return (
                   <li
                     key={exam.id}
+                    data-testid={`exam-row-${exam.id}`}
+                    data-passed={passed ? 'true' : 'false'}
                     className={`group ${
                       compact ? 'py-2 first:pt-0.5 last:pb-0' : 'py-2.5 first:pt-1 last:pb-0'
                     }`}
@@ -1122,72 +1403,108 @@ export function CanvasAssignments({
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-baseline justify-between gap-2">
                           <h3
-                            className={`text-[13px] font-medium leading-snug truncate ${
+                            className={`text-[13px] font-medium leading-snug truncate transition-colors ${
                               passed
-                                ? 'line-through text-[#71717A] dark:text-[#71717A]'
+                                ? 'line-through decoration-[1.5px] decoration-[#71717A]/80 dark:decoration-[#9CA3AF]/85 text-[#71717A] dark:text-[#9CA3AF]'
                                 : 'text-[#18181B] dark:text-[#F4F4F5]'
                             }`}
                           >
                             {exam.title}
                           </h3>
-                          {daysLeft && (
+                          {passed ? (
+                            <span
+                              data-testid={`exam-past-label-${exam.id}`}
+                              className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] whitespace-nowrap shrink-0"
+                            >
+                              Past
+                            </span>
+                          ) : daysLeft ? (
                             <span
                               data-testid={`exam-days-left-${exam.id}`}
                               className="text-xs font-semibold text-[#3F5E78] dark:text-[#8FB4D4] tabular-nums whitespace-nowrap shrink-0"
                             >
                               {daysLeft}
                             </span>
-                          )}
+                          ) : null}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[#52525B] dark:text-[#A1A1AA]">
+                        <div
+                          className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs ${
+                            passed
+                              ? 'text-[#71717A] dark:text-[#9CA3AF]'
+                              : 'text-[#52525B] dark:text-[#A1A1AA]'
+                          }`}
+                        >
                           <span
                             aria-hidden="true"
                             style={{ backgroundColor: swatchHex }}
-                            className={`w-2 h-2 rounded-[2px] shrink-0 ${passed ? 'opacity-40' : ''}`}
+                            className={`w-2 h-2 rounded-[2px] shrink-0 ${passed ? 'opacity-45' : ''}`}
                           />
-                          <span className="font-medium text-[#3F3F46] dark:text-[#D4D4D8]">
+                          <span
+                            className={`font-medium ${
+                              passed
+                                ? 'text-[#52525B] dark:text-[#A1A1AA]'
+                                : 'text-[#3F3F46] dark:text-[#D4D4D8]'
+                            }`}
+                          >
                             {matched ? matched.subject.code : exam.courseCode}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">
+                          <span className={`tabular-nums ${passed ? 'line-through decoration-[#71717A]/60 dark:decoration-[#9CA3AF]/60' : ''}`}>
                             {formatExamDateTime(exam.dateTime)}
                           </span>
                           {exam.location && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span>{exam.location}</span>
+                              <span className={passed ? 'line-through decoration-[#71717A]/60 dark:decoration-[#9CA3AF]/60' : ''}>
+                                {exam.location}
+                              </span>
                             </>
                           )}
                         </div>
                       </div>
 
-                      {(!passed || !readOnly) && (
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          {!passed && (
-                            <button
-                              type="button"
-                              data-testid={`upcoming-schedule-exam-${exam.id}`}
-                              onClick={() => onScheduleExamPrepBlock(exam)}
-                              aria-label={`Schedule prep block for "${exam.title}"`}
-                              title="Schedule exam prep block"
-                              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-55 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
-                            >
-                              <CalendarPlus className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {!readOnly && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteExam(exam.id)}
-                              aria-label={`Delete exam "${exam.title}"`}
-                              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-60 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-opacity cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {!passed && (
+                          <button
+                            type="button"
+                            data-testid={`upcoming-schedule-exam-${exam.id}`}
+                            onClick={() => onScheduleExamPrepBlock(exam)}
+                            aria-label={`Schedule study session for "${exam.title}"`}
+                            title={`Study for ${exam.title}`}
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-80 sm:opacity-75 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
+                          >
+                            <CalendarPlus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!readOnly && onUpdateExam && (
+                          <button
+                            type="button"
+                            data-testid={`edit-exam-${exam.id}`}
+                            onClick={() => startEditingExam(exam)}
+                            aria-label={`Edit exam "${exam.title}"`}
+                            title="Edit exam"
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-75 sm:opacity-65 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            data-testid={`delete-exam-${exam.id}`}
+                            onClick={() => {
+                              if (editingExamId === exam.id) setEditingExamId(null);
+                              onDeleteExam(exam.id);
+                            }}
+                            aria-label={`Delete exam "${exam.title}"`}
+                            title="Delete exam"
+                            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-75 sm:opacity-65 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-opacity cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </li>
                 );

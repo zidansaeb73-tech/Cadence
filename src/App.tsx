@@ -17,7 +17,6 @@ import { HabitTrackerCard } from './components/HabitTrackerCard';
 import { MindsetHistoryModal } from './components/MindsetHistoryModal';
 import { MindsetTrackerCard } from './components/MindsetTrackerCard';
 import { OverallProgressCard } from './components/OverallProgressCard';
-import { QuickCommandBar } from './components/QuickCommandBar';
 import { TaskHistoryModal } from './components/TaskHistoryModal';
 import { TopBar } from './components/TopBar';
 import { createDefaultHabits } from './data/defaultHabits';
@@ -73,16 +72,19 @@ import { parseManualCanvasJson } from './utils/manualImport';
 import {
   autoColorizeCalendarEvents,
   buildAutonomousPlan,
+  buildQuickBarSubjectPlacementDraft,
+  buildUpcomingAssignmentScheduleDraft,
+  buildUpcomingExamScheduleDraft,
   computeWeeklyProgress,
   ensureDistinctSubjectColors,
   filterOutModuleCalendarEvents,
+  findPairedEventsForTask,
+  findPairedTasksForCalendarEvent,
   formatRRuleHuman,
-  formatWorkTypeLabel,
   GENERAL_EVENT_COLOR_ID,
   getHabitScheduleOverrideKey,
   getWeekDates,
   hasMeaningfulDescription,
-  inferEventContext,
   inferWorkTypeFromText,
   matchSubjectInModules,
   mergeCalendarAndStoredExams,
@@ -93,6 +95,7 @@ import {
   syncCompletedAssignmentsToHistory,
   syncCompletedTasksToHistory,
   toLocalDateKey,
+  type UpcomingSchedulePlacementDraft,
 } from './utils/schedule';
 
 const STORAGE_KEYS = {
@@ -274,6 +277,18 @@ export default function App() {
     null
   );
   const lastSyncAtRef = useRef<number>(0);
+  const inFlightMutationCountRef = useRef<number>(0);
+  const inFlightTaskCreationsRef = useRef<
+    Map<string, Promise<TodoTaskItem | null>>
+  >(new Map());
+  const inFlightEventCreationsRef = useRef<
+    Map<string, Promise<CalendarEventItem | null>>
+  >(new Map());
+  const deletedTempIdsRef = useRef<Set<string>>(new Set());
+  const deletedRemoteIdsRef = useRef<Set<string>>(new Set());
+  const toggledTempStatesRef = useRef<
+    Map<string, { completed: boolean; completedAt?: string }>
+  >(new Map());
   const activeRangeRef = useRef<{ timeMin: string; timeMax: string } | undefined>(
     undefined
   );
@@ -294,10 +309,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [resetNotice]);
 
-  // Confirmation Modal state
+  // Confirmation Modal & direct calendar placement state
   const [pendingConfirmation, setPendingConfirmation] =
     useState<PendingConfirmation | null>(null);
   const [isConfirmingAction, setIsConfirmingAction] = useState(false);
+  const [pendingCalendarPlacement, setPendingCalendarPlacement] =
+    useState<UpcomingSchedulePlacementDraft | null>(null);
+  const calendarContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Persistent All-Time Completed Task History
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -662,7 +680,26 @@ export default function App() {
         forceRefreshCalendars: options?.forceRefreshCalendars,
       })
         .then((calResult) => {
-          setEvents(calResult.events);
+          setEvents((prev) => {
+            const remoteFiltered = calResult.events.filter(
+              (ev) => !deletedRemoteIdsRef.current.has(ev.id)
+            );
+            const pendingLocal = prev.filter(
+              (ev) =>
+                inFlightEventCreationsRef.current.has(ev.id) &&
+                !deletedTempIdsRef.current.has(ev.id)
+            );
+            if (pendingLocal.length === 0) return remoteFiltered;
+            const merged = [...remoteFiltered];
+            const seen = new Set(merged.map((ev) => ev.id));
+            for (const localEv of pendingLocal) {
+              if (!seen.has(localEv.id)) {
+                merged.push(localEv);
+              }
+            }
+            merged.sort((a, b) => a.start.localeCompare(b.start));
+            return merged;
+          });
           const minMs = new Date(fetchRange.timeMin).getTime();
           const maxMs = new Date(fetchRange.timeMax).getTime();
           if (Number.isFinite(minMs) && Number.isFinite(maxMs)) {
@@ -681,7 +718,25 @@ export default function App() {
         .then(async (listIds) => {
           setTaskListIds(listIds);
           const googleTasks = await fetchGoogleTasks(token, listIds);
-          setTasks(googleTasks);
+          setTasks((prev) => {
+            const remoteFiltered = googleTasks.filter(
+              (t) => !deletedRemoteIdsRef.current.has(t.id)
+            );
+            const pendingLocal = prev.filter(
+              (t) =>
+                inFlightTaskCreationsRef.current.has(t.id) &&
+                !deletedTempIdsRef.current.has(t.id)
+            );
+            if (pendingLocal.length === 0) return remoteFiltered;
+            const merged = [...remoteFiltered];
+            const seen = new Set(merged.map((t) => t.id));
+            for (const localTask of pendingLocal) {
+              if (!seen.has(localTask.id)) {
+                merged.unshift(localTask);
+              }
+            }
+            return merged;
+          });
         })
         .catch(handleErr)
         .finally(() => {
@@ -1056,7 +1111,12 @@ export default function App() {
     if (!isGoogleConnected) return;
 
     const triggerSilentSync = async () => {
-      if (Date.now() - lastSyncAtRef.current < 2_000) return;
+      if (
+        inFlightMutationCountRef.current > 0 ||
+        Date.now() - lastSyncAtRef.current < 2_000
+      ) {
+        return;
+      }
       const token = await getAccessToken();
       if (token) {
         await loadGoogleWorkspaceData(token, true);
@@ -1110,6 +1170,7 @@ export default function App() {
     await logout();
     clearGoogleCalendarListCache();
     fetchedCalendarWindowRef.current = null;
+    setPendingCalendarPlacement(null);
     setUser(null);
     setNeedsAuth(true);
     setEvents([]);
@@ -1275,6 +1336,7 @@ export default function App() {
       setAssignments([]);
       setExams([]);
       setDismissedExamIds(new Set());
+      setPendingCalendarPlacement(null);
       setTasks((prev) => prev.filter((t) => t.category !== 'study_uni'));
       setEvents((prev) => filterOutModuleCalendarEvents(prev));
       setHasCustomPastedCanvas(true);
@@ -1354,6 +1416,39 @@ export default function App() {
     );
   };
 
+  const handleUpdateExam = (
+    examId: string,
+    examInput: Omit<ExamItem, 'id' | 'source'>
+  ) => {
+    const isStored = exams.some((e) => e.id === examId);
+    if (isStored) {
+      setExams((prev) =>
+        sortExamsByDate(
+          prev.map((e) => (e.id === examId ? { ...e, ...examInput } : e))
+        )
+      );
+      return;
+    }
+
+    // Overriding a TimeEdit/calendar-detected exam: store a manual replacement
+    // and dismiss the original auto-detected ID so it never reverts or duplicates.
+    setExams((prev) =>
+      sortExamsByDate([
+        ...prev,
+        {
+          ...examInput,
+          id: `manual-${examId}`,
+          source: 'manual',
+        },
+      ])
+    );
+    setDismissedExamIds((prev) => {
+      const next = new Set(prev);
+      next.add(examId);
+      return next;
+    });
+  };
+
   const handleDeleteExam = (examId: string) => {
     setExams((prev) => prev.filter((e) => e.id !== examId));
     setDismissedExamIds((prev) => {
@@ -1366,21 +1461,48 @@ export default function App() {
   // Manual Calendar "+ Add Event", slot click, or popover "More options"
   const handleOpenManualNewEvent = (prefill?: CalendarNewEventPrefill) => {
     const today = getTodayDateString();
-    const dateVal = prefill?.date ?? today;
+    const dateVal = prefill?.date !== undefined ? prefill.date : today;
     const hasExplicitSlot = Boolean(prefill?.startTime && prefill?.endTime);
     const titleVal = prefill?.title ?? '';
     const cls = resolveDraftClassification(titleVal, modules, {
-      forcedCategory: prefill?.categoryLocked ? prefill.category : undefined,
+      forcedCategory: prefill?.category ?? 'daily_life',
       forcedWorkType: prefill?.workTypeLocked ? prefill.workType : undefined,
     });
-    const includeTask = cls.isStudy ? true : prefill?.includeTask ?? true;
+    const resolvedSubjectId = prefill?.subjectId ?? cls.subjectId;
+    const matchedResolved = resolvedSubjectId
+      ? matchSubjectInModules(titleVal, modules, resolvedSubjectId)
+      : null;
+    const resolvedColorId =
+      cls.isStudy && cls.workType && matchedResolved
+        ? resolveStudyBlockColorId(
+            cls.workType,
+            matchedResolved.subject,
+            matchedResolved.module
+          )
+        : cls.colorId;
+    const includeTask =
+      prefill?.lockedContext === 'study_task' ||
+      prefill?.lockedContext === 'daily_task'
+        ? false
+        : true;
     setPendingConfirmation({
       type: 'create_combined',
-      title: 'Add to Cadence',
+      title: prefill?.isMoreOptions
+        ? 'More options'
+        : prefill?.lockedContext === 'assignment'
+        ? 'Schedule Work Session'
+        : prefill?.lockedContext === 'exam_prep'
+        ? 'Schedule Exam Study'
+        : prefill?.lockedContext === 'study_task'
+        ? 'Schedule Study Session'
+        : prefill?.lockedContext === 'daily_task'
+        ? 'Schedule Daily Task'
+        : 'Add to Cadence',
       description: '',
       confirmLabel: 'Save',
-      lockedContext: 'general',
-      initialCategoryLocked: Boolean(prefill?.categoryLocked),
+      lockedContext: prefill?.lockedContext ?? 'general',
+      isMoreOptions: Boolean(prefill?.isMoreOptions),
+      hideDragOption: Boolean(prefill?.hideDragOption),
       includeCalendar: true,
       includeTask,
       calendarDraft: {
@@ -1390,20 +1512,21 @@ export default function App() {
         endTime: prefill?.endTime ?? '',
         isAllDay: false,
         isReminder: cls.isStudy ? false : !hasExplicitSlot,
-        location: '',
-        description: '',
+        location: prefill?.location ?? '',
+        description: prefill?.description ?? '',
         recurrenceFrequency: 'none',
-        colorId: cls.colorId,
+        colorId: resolvedColorId,
         workType: cls.workType,
-        subjectId: cls.subjectId,
+        subjectId: resolvedSubjectId,
+        linkedTaskId: prefill?.linkedTaskId,
       },
       taskDraft: {
         title: titleVal,
-        notes: '',
-        dueDate: dateVal,
+        notes: prefill?.notes ?? '',
+        dueDate: prefill?.dueDate ?? dateVal,
         category: cls.category,
         workType: cls.workType,
-        subjectId: cls.subjectId,
+        subjectId: resolvedSubjectId,
       },
     });
   };
@@ -1411,109 +1534,48 @@ export default function App() {
   const handleRequestDeleteEvent = (ev: CalendarEventItem) => {
     setPendingConfirmation({
       type: 'delete_calendar_event',
-      title: 'Delete Calendar Event?',
-      description:
-        ev.source === 'google'
-          ? `Are you sure you want to permanently delete "${ev.title}" from your Google Calendar?`
-          : `Remove "${ev.title}" from your schedule?`,
-      confirmLabel: 'Delete Event',
+      title: 'Delete Event?',
+      description: `Delete "${ev.title}"?`,
+      confirmLabel: 'Delete',
       isDestructive: true,
       targetEvent: ev,
     });
   };
 
-  // Unified To-Do Quick-Add: automatically classifies Daily Uni Life vs Study & Work
-  const handleAddChecklistTask = (
-    category: ChecklistCategory,
-    title: string
-  ) => {
-    const cls = resolveDraftClassification(title, modules, {
-      forcedCategory: category,
-    });
-    const dateVal = cls.isStudy ? '' : getTodayDateString();
-
+  // Explicit To-Do "+ Add" button — always starts as Daily Uni Life (no auto-guessing)
+  const handleOpenAddTask = () => {
+    const dateVal = getTodayDateString();
     setPendingConfirmation({
       type: 'create_combined',
-      title: cls.isStudy
-        ? cls.workType === 'assignment'
-          ? 'Add Work Session'
-          : 'Add Study Session'
-        : 'Add Daily Task',
+      title: 'Add Task',
       description: '',
       confirmLabel: 'Save',
       lockedContext: 'general',
       includeCalendar: true,
       includeTask: true,
       calendarDraft: {
-        title,
+        title: '',
         date: dateVal,
         startTime: '',
         endTime: '',
         isAllDay: false,
-        isReminder: !cls.isStudy,
+        isReminder: true,
         location: '',
         description: '',
         recurrenceFrequency: 'none',
-        colorId: cls.colorId,
-        workType: cls.workType,
-        subjectId: cls.subjectId,
+        colorId: GENERAL_EVENT_COLOR_ID,
       },
       taskDraft: {
-        title,
+        title: '',
         notes: '',
         dueDate: dateVal,
-        category: cls.category,
-        workType: cls.workType,
-        subjectId: cls.subjectId,
-      },
-    });
-  };
-
-  const handleAddAutoChecklistTask = (title: string) => {
-    const ctx = inferEventContext(title, modules);
-    handleAddChecklistTask(ctx.category, title);
-  };
-
-  // Top big bar entry: opens decision modal (Study & Work always saves to both Calendar & To-Do)
-  const handleQuickBarSubmit = (text: string) => {
-    const cls = resolveDraftClassification(text, modules);
-    const dateVal = cls.isStudy ? '' : getTodayDateString();
-
-    setPendingConfirmation({
-      type: 'create_combined',
-      title: 'Add to Cadence',
-      description: '',
-      confirmLabel: 'Save',
-      lockedContext: 'general',
-      includeCalendar: true,
-      includeTask: true,
-      calendarDraft: {
-        title: text,
-        date: dateVal,
-        startTime: '',
-        endTime: '',
-        isAllDay: false,
-        isReminder: !cls.isStudy,
-        location: '',
-        description: '',
-        recurrenceFrequency: 'none',
-        colorId: cls.colorId,
-        workType: cls.workType,
-        subjectId: cls.subjectId,
-      },
-      taskDraft: {
-        title: text,
-        notes: '',
-        dueDate: dateVal,
-        category: cls.category,
-        workType: cls.workType,
-        subjectId: cls.subjectId,
+        category: 'daily_life',
       },
     });
   };
 
   const handleToggleChecklistTask = useCallback(
-    async (task: TodoTaskItem) => {
+    (task: TodoTaskItem) => {
       const nextCompleted = !task.completed;
       const nowIso = new Date().toISOString();
 
@@ -1530,37 +1592,53 @@ export default function App() {
         )
       );
 
+      if (inFlightTaskCreationsRef.current.has(task.id)) {
+        toggledTempStatesRef.current.set(task.id, {
+          completed: nextCompleted,
+          completedAt: nextCompleted ? nowIso : undefined,
+        });
+        return;
+      }
+
       if (task.source === 'google' && isGoogleConnected && task.taskListId) {
-        try {
-          const token = await getAccessToken();
-          if (!token) {
-            throw new GoogleApiAuthError();
+        inFlightMutationCountRef.current += 1;
+        void (async () => {
+          try {
+            const token = await getAccessToken();
+            if (!token) {
+              throw new GoogleApiAuthError();
+            }
+            await toggleGoogleTask(token, task.taskListId!, task.id, nextCompleted);
+            lastSyncAtRef.current = Date.now();
+          } catch (err: unknown) {
+            if (err instanceof GoogleApiAuthError) {
+              clearCachedAccessToken();
+              setNeedsAuth(true);
+            }
+            setTasks((prev) =>
+              prev.map((t) =>
+                t.id === task.id
+                  ? {
+                      ...t,
+                      completed: task.completed,
+                      completedAt: task.completedAt,
+                      updatedAt: task.updatedAt,
+                    }
+                  : t
+              )
+            );
+            setWorkspaceError(
+              err instanceof Error
+                ? err.message
+                : 'Could not sync task status to Google Tasks.'
+            );
+          } finally {
+            inFlightMutationCountRef.current = Math.max(
+              0,
+              inFlightMutationCountRef.current - 1
+            );
           }
-          await toggleGoogleTask(token, task.taskListId, task.id, nextCompleted);
-          lastSyncAtRef.current = Date.now();
-        } catch (err: unknown) {
-          if (err instanceof GoogleApiAuthError) {
-            clearCachedAccessToken();
-            setNeedsAuth(true);
-          }
-          setTasks((prev) =>
-            prev.map((t) =>
-              t.id === task.id
-                ? {
-                    ...t,
-                    completed: task.completed,
-                    completedAt: task.completedAt,
-                    updatedAt: task.updatedAt,
-                  }
-                : t
-            )
-          );
-          setWorkspaceError(
-            err instanceof Error
-              ? err.message
-              : 'Could not sync task status to Google Tasks.'
-          );
-        }
+        })();
       }
     },
     [isGoogleConnected]
@@ -1570,373 +1648,618 @@ export default function App() {
     setPendingConfirmation({
       type: 'delete_task',
       title: 'Delete Task?',
-      description:
-        task.source === 'google'
-          ? `Permanently delete "${task.title}" from Google Tasks?`
-          : `Remove "${task.title}" from your checklist?`,
-      confirmLabel: 'Delete Task',
+      description: `Delete "${task.title}"?`,
+      confirmLabel: 'Delete',
       isDestructive: true,
       targetTask: task,
     });
   };
 
   const handleScheduleTaskBlock = (task: TodoTaskItem) => {
-    const isStudy = task.category === 'study_uni';
-    const matched = isStudy
-      ? matchSubjectInModules(
-          `${task.title} ${task.notes ?? ''}`,
-          modules,
-          task.subjectId
-        )
-      : null;
-    const rawWorkType = isStudy
-      ? task.workType ?? inferWorkTypeFromText(`${task.title} ${task.notes ?? ''}`)
-      : undefined;
-    const workType =
-      isStudy && rawWorkType
-        ? rawWorkType === 'assignment'
-          ? 'assignment'
-          : 'study'
-        : undefined;
-    const colorId =
-      isStudy && workType
-        ? resolveStudyBlockColorId(workType, matched?.subject, matched?.module)
-        : GENERAL_EVENT_COLOR_ID;
-    const label = workType ? formatWorkTypeLabel(workType) : 'Daily';
-    const subjectLabel = matched?.subject.name || matched?.subject.code || null;
-    const dailyDefaultDate = task.due ? task.due.slice(0, 10) : getTodayDateString();
+    if (task.category === 'study_uni') {
+      const matched = matchSubjectInModules(
+        `${task.title} ${task.notes ?? ''}`,
+        modules,
+        task.subjectId
+      );
+      const rawWorkType =
+        task.workType ?? inferWorkTypeFromText(`${task.title} ${task.notes ?? ''}`);
+      const workType = rawWorkType === 'assignment' ? 'assignment' : 'study';
+      activateUpcomingPlacement(
+        buildQuickBarSubjectPlacementDraft(task.title, modules, {
+          workType,
+          subjectId: matched?.subject.id,
+          linkedTaskId: task.id,
+          description: task.notes ?? '',
+          notes: task.notes ?? '',
+          dueDate: task.due ? task.due.slice(0, 10) : '',
+          includeTask: false,
+          lockedContext: 'study_task',
+        })
+      );
+      return;
+    }
 
+    const dailyDefaultDate = task.due ? task.due.slice(0, 10) : getTodayDateString();
     setPendingConfirmation({
       type: 'create_combined',
-      title: isStudy
-        ? workType === 'assignment'
-          ? 'Schedule Work Session'
-          : 'Schedule Study Session'
-        : 'Schedule Daily Task',
-      description: subjectLabel
-        ? `Color-coded ${label.toLowerCase()} block for ${subjectLabel}.`
-        : isStudy
-        ? `Add a color-coded ${label.toLowerCase()} block to your calendar.`
-        : 'Set this task generally over the day or at a specific time.',
-      confirmLabel: 'Save to Calendar',
-      lockedContext: isStudy ? 'study_task' : 'daily_task',
+      title: 'Schedule Task',
+      description: '',
+      confirmLabel: 'Save',
+      lockedContext: 'daily_task',
       includeCalendar: true,
       includeTask: false,
       calendarDraft: {
         title: task.title,
-        date: isStudy ? '' : dailyDefaultDate,
+        date: dailyDefaultDate,
         startTime: '',
         endTime: '',
         isAllDay: false,
-        isReminder: !isStudy,
+        isReminder: true,
         location: '',
         description: task.notes ?? '',
         recurrenceFrequency: 'none',
-        colorId,
-        workType,
-        subjectId: matched?.subject.id,
+        colorId: GENERAL_EVENT_COLOR_ID,
+        linkedTaskId: task.id,
       },
       taskDraft: {
         title: task.title,
         notes: task.notes ?? '',
-        dueDate: isStudy ? (task.due ? task.due.slice(0, 10) : '') : dailyDefaultDate,
-        category: task.category,
-        workType,
-        subjectId: matched?.subject.id,
+        dueDate: dailyDefaultDate,
+        category: 'daily_life',
       },
     });
   };
 
-  const handleScheduleCanvasStudyBlock = (assignment: CanvasAssignmentItem) => {
-    const matched = matchSubjectInModules(
-      `${assignment.courseCode} ${assignment.courseName} ${assignment.title}`,
-      modules
-    );
-    const workType = 'assignment' as const;
-    const colorId = resolveStudyBlockColorId(
-      workType,
-      matched?.subject,
-      matched?.module
-    );
-    const subjectLabel = matched?.subject.name || matched?.subject.code || assignment.courseCode;
-    const cleanTitle = assignment.title.trim() || assignment.courseCode;
-    const shortDescription = assignment.hasDescription
-      ? assignment.plainDescription.slice(0, 200)
-      : '';
+  const activateUpcomingPlacement = useCallback(
+    (draft: UpcomingSchedulePlacementDraft) => {
+      setPendingConfirmation(null);
+      setPendingCalendarPlacement(draft);
+      setActiveSection('overview');
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          calendarContainerRef.current?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'nearest',
+          });
+        }, 30);
+      });
+    },
+    []
+  );
 
-    setPendingConfirmation({
-      type: 'create_combined',
-      title: 'Schedule Work Session',
-      description: `Schedule a work session for ${subjectLabel}.`,
-      confirmLabel: 'Save',
-      lockedContext: 'assignment',
-      includeCalendar: true,
-      includeTask: true,
-      calendarDraft: {
-        title: cleanTitle,
-        date: '',
-        startTime: '',
-        endTime: '',
-        isAllDay: false,
-        isReminder: false,
-        location: '',
-        description: shortDescription,
-        recurrenceFrequency: 'none',
-        colorId,
-        workType,
-        subjectId: matched?.subject.id,
-      },
-      taskDraft: {
-        title: cleanTitle,
-        notes: shortDescription,
-        dueDate: assignment.dueAt ? assignment.dueAt.slice(0, 10) : '',
-        category: 'study_uni',
-        workType,
-        subjectId: matched?.subject.id,
-      },
-    });
+  const handleScheduleCanvasStudyBlock = (assignment: CanvasAssignmentItem) => {
+    activateUpcomingPlacement(
+      buildUpcomingAssignmentScheduleDraft(assignment, modules)
+    );
   };
 
   const handleScheduleExamPrepBlock = (exam: ExamItem) => {
-    const matched = matchSubjectInModules(
-      `${exam.courseCode} ${exam.courseName} ${exam.title}`,
-      modules,
-      exam.subjectId
-    );
-    const colorId = resolveStudyBlockColorId('study', matched?.subject, matched?.module);
-    const subjectLabel = matched?.subject.name || matched?.subject.code || exam.courseCode;
-    const prepTitle = `Prep: ${exam.title.trim() || exam.courseCode}`;
-
-    setPendingConfirmation({
-      type: 'create_combined',
-      title: 'Schedule Exam Prep',
-      description: `Schedule exam prep for ${subjectLabel}.`,
-      confirmLabel: 'Save',
-      lockedContext: 'exam_prep',
-      includeCalendar: true,
-      includeTask: true,
-      calendarDraft: {
-        title: prepTitle,
-        date: '',
-        startTime: '',
-        endTime: '',
-        isAllDay: false,
-        isReminder: false,
-        location: exam.location ?? '',
-        description: exam.isRetake ? 'Retake exam preparation' : 'Exam preparation',
-        recurrenceFrequency: 'none',
-        colorId,
-        workType: 'study',
-        subjectId: matched?.subject.id,
-      },
-      taskDraft: {
-        title: prepTitle,
-        notes: exam.location ? `Exam room: ${exam.location}` : '',
-        dueDate: exam.dateTime ? exam.dateTime.slice(0, 10) : '',
-        category: 'study_uni',
-        workType: 'study',
-        subjectId: matched?.subject.id,
-      },
-    });
+    activateUpcomingPlacement(buildUpcomingExamScheduleDraft(exam, modules));
   };
 
-  const handleExecuteConfirmation = async (confirmed: PendingConfirmation) => {
-    setIsConfirmingAction(true);
+  const handleExecuteConfirmation = (confirmed: PendingConfirmation) => {
+    // 0ms Instant UI update: close modal & apply optimistic changes immediately
+    setPendingConfirmation(null);
+    setIsConfirmingAction(false);
     setWorkspaceError(null);
+    lastSyncAtRef.current = Date.now();
 
-    try {
-      const token = isGoogleConnected ? await getAccessToken() : null;
+    const shouldCreateCalendar =
+      confirmed.type === 'create_calendar_event' ||
+      (confirmed.type === 'create_combined' && Boolean(confirmed.includeCalendar));
+    const shouldCreateTask =
+      confirmed.type === 'create_task' ||
+      (confirmed.type === 'create_combined' && Boolean(confirmed.includeTask));
 
-      const shouldCreateCalendar =
-        confirmed.type === 'create_calendar_event' ||
-        (confirmed.type === 'create_combined' && Boolean(confirmed.includeCalendar));
-      const shouldCreateTask =
-        confirmed.type === 'create_task' ||
-        (confirmed.type === 'create_combined' && Boolean(confirmed.includeTask));
+    if (shouldCreateCalendar || shouldCreateTask) {
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const taskDraft =
+        shouldCreateTask && confirmed.taskDraft ? confirmed.taskDraft : null;
+      const calDraft =
+        shouldCreateCalendar && confirmed.calendarDraft
+          ? confirmed.calendarDraft
+          : null;
 
-      let activeListIds = taskListIds;
-      if (token && shouldCreateTask && confirmed.taskDraft) {
-        if (activeListIds[confirmed.taskDraft.category].startsWith('preview-')) {
-          activeListIds = await ensureDualGoogleTaskLists(token);
-          setTaskListIds(activeListIds);
-        }
-      }
+      const optTaskId = taskDraft
+        ? `${isGoogleConnected ? 'opt-task' : 'preview-task'}-${stamp}`
+        : undefined;
+      const optCalId = calDraft
+        ? `${isGoogleConnected ? 'opt-ev' : 'preview-ev'}-${stamp}`
+        : undefined;
 
-      let createdTaskItem: TodoTaskItem | undefined;
-      if (shouldCreateTask && confirmed.taskDraft) {
-        const draft = confirmed.taskDraft;
-        if (token) {
-          const listId = activeListIds[draft.category];
-          const created = await createGoogleTask(token, listId, draft.category, draft);
-          createdTaskItem = {
-            ...created,
-            workType: draft.workType,
-            subjectId: draft.subjectId,
-          };
-        } else {
-          createdTaskItem = {
-            id: `preview-task-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            title: draft.title,
-            notes: draft.notes || undefined,
-            due: draft.dueDate || undefined,
-            completed: false,
-            category: draft.category,
-            workType: draft.workType,
-            subjectId: draft.subjectId,
-            source: 'preview',
-            updatedAt: new Date().toISOString(),
-          };
-        }
-      }
-
-      let createdCalId: string | undefined;
-      if (shouldCreateCalendar && confirmed.calendarDraft) {
-        const draft = confirmed.calendarDraft;
-        if (token) {
-          const created = await createGoogleCalendarEvent(token, {
-            ...draft,
-            linkedTaskId: createdTaskItem?.id,
-          });
-          const matchedForEvent = matchSubjectInModules(
-            `${draft.title} ${draft.description ?? ''}`,
-            modules,
-            draft.subjectId
-          );
-          const resolvedSubjectLabel =
-            matchedForEvent?.subject.name ||
-            matchedForEvent?.subject.code ||
-            undefined;
-          createdCalId = created.id;
-          setEvents((prev) => [
-            ...prev,
-            {
-              ...created,
-              subjectLabel: resolvedSubjectLabel ?? created.subjectLabel,
-              workType: draft.workType ?? created.workType,
-              linkedTaskId: createdTaskItem?.id ?? created.linkedTaskId,
-            },
-          ]);
-        } else {
-          const matchedForEvent = matchSubjectInModules(
-            `${draft.title} ${draft.description ?? ''}`,
-            modules,
-            draft.subjectId
-          );
-          const resolvedSubjectLabel =
-            matchedForEvent?.subject.name ||
-            matchedForEvent?.subject.code ||
-            undefined;
-          const startIso = draft.isReminder
-            ? new Date(`${draft.date}T09:00:00`).toISOString()
-            : draft.isAllDay
-            ? draft.date
-            : new Date(`${draft.date}T${draft.startTime}:00`).toISOString();
-          const endIso = draft.isReminder
-            ? startIso
-            : draft.isAllDay
-            ? draft.date
-            : new Date(`${draft.date}T${draft.endTime}:00`).toISOString();
-          createdCalId = `preview-ev-${Date.now()}`;
-          setEvents((prev) => [
-            ...prev,
-            {
-              id: createdCalId!,
-              title: draft.title,
-              subjectLabel: resolvedSubjectLabel,
-              start: startIso,
-              end: endIso,
-              isAllDay: draft.isAllDay,
-              isReminder: Boolean(draft.isReminder),
-              location: draft.location || undefined,
-              description: draft.description || undefined,
-              colorId: draft.colorId,
-              workType: draft.workType,
-              linkedTaskId: createdTaskItem?.id,
-              recurrenceRule: draft.recurrenceRule,
-              recurrenceSummary: draft.recurrenceRule
-                ? formatRRuleHuman(draft.recurrenceRule, draft.date)
-                : undefined,
-              source: 'preview',
-            },
-          ]);
-        }
-      }
-
-      if (createdTaskItem) {
-        const finalizedTask: TodoTaskItem = {
-          ...createdTaskItem,
-          calendarEventId: createdCalId,
+      if (taskDraft && optTaskId) {
+        const optimisticTask: TodoTaskItem = {
+          id: optTaskId,
+          taskListId: taskListIds[taskDraft.category],
+          title: taskDraft.title,
+          notes: taskDraft.notes || undefined,
+          due: taskDraft.dueDate || undefined,
+          completed: false,
+          category: taskDraft.category,
+          workType: taskDraft.workType,
+          subjectId: taskDraft.subjectId,
+          calendarEventId: optCalId,
+          source: isGoogleConnected ? 'google' : 'preview',
+          updatedAt: new Date().toISOString(),
         };
-        setTasks((prev) => [finalizedTask, ...prev]);
+        setTasks((prev) => [optimisticTask, ...prev]);
       }
 
-      if (
-        confirmed.type === 'delete_calendar_event' &&
-        confirmed.targetEvent
-      ) {
-        const ev = confirmed.targetEvent;
-        if (ev.source === 'google' && token) {
-          await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
-        }
-        setEvents((prev) => prev.filter((item) => item.id !== ev.id));
-      } else if (confirmed.type === 'toggle_task' && confirmed.targetTask) {
-        const task = confirmed.targetTask;
-        const nextCompleted = !task.completed;
-        const nowIso = new Date().toISOString();
-        if (task.source === 'google' && token && task.taskListId) {
-          await toggleGoogleTask(token, task.taskListId, task.id, nextCompleted);
-        }
-        setTasks((prev) =>
-          prev.map((t) =>
-            t.id === task.id
-              ? {
-                  ...t,
-                  completed: nextCompleted,
-                  completedAt: nextCompleted ? nowIso : undefined,
-                  updatedAt: nowIso,
-                }
-              : t
-          )
+      if (calDraft && optCalId) {
+        const matchedForEvent = matchSubjectInModules(
+          `${calDraft.title} ${calDraft.description ?? ''}`,
+          modules,
+          calDraft.subjectId
         );
-      } else if (confirmed.type === 'delete_task' && confirmed.targetTask) {
-        const task = confirmed.targetTask;
-        if (task.source === 'google' && token && task.taskListId) {
-          await deleteGoogleTask(token, task.taskListId, task.id);
+        const resolvedSubjectLabel =
+          matchedForEvent?.subject.name ||
+          matchedForEvent?.subject.code ||
+          undefined;
+        const startIso = calDraft.isReminder
+          ? new Date(`${calDraft.date}T09:00:00`).toISOString()
+          : calDraft.isAllDay
+          ? calDraft.date
+          : new Date(`${calDraft.date}T${calDraft.startTime}:00`).toISOString();
+        const endIso = calDraft.isReminder
+          ? startIso
+          : calDraft.isAllDay
+          ? calDraft.date
+          : new Date(`${calDraft.date}T${calDraft.endTime}:00`).toISOString();
+
+        const optimisticLinkedTaskId = optTaskId ?? calDraft.linkedTaskId;
+        const optimisticEvent: CalendarEventItem = {
+          id: optCalId,
+          calendarId: 'primary',
+          title: calDraft.title,
+          subjectLabel: resolvedSubjectLabel,
+          start: startIso,
+          end: endIso,
+          isAllDay: calDraft.isAllDay,
+          isReminder: Boolean(calDraft.isReminder),
+          location: calDraft.location || undefined,
+          description: calDraft.description || undefined,
+          colorId: calDraft.colorId,
+          workType: calDraft.workType,
+          linkedTaskId: optimisticLinkedTaskId,
+          recurrenceRule: calDraft.recurrenceRule,
+          recurrenceSummary: calDraft.recurrenceRule
+            ? formatRRuleHuman(calDraft.recurrenceRule, calDraft.date)
+            : undefined,
+          source: isGoogleConnected ? 'google' : 'preview',
+        };
+        setEvents((prev) => [...prev, optimisticEvent]);
+        if (!optTaskId && calDraft.linkedTaskId) {
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === calDraft.linkedTaskId ? { ...t, calendarEventId: optCalId } : t
+            )
+          );
         }
-        setTasks((prev) => prev.filter((t) => t.id !== task.id));
       }
 
-      lastSyncAtRef.current = Date.now();
-      setPendingConfirmation(null);
-    } catch (err: unknown) {
-      if (err instanceof GoogleApiAuthError) {
-        clearCachedAccessToken();
-        setNeedsAuth(true);
+      if (!isGoogleConnected) {
+        return;
       }
-      setWorkspaceError(
-        err instanceof Error ? err.message : 'Action failed. Please try again.'
+
+      inFlightMutationCountRef.current += 1;
+
+      const taskPromise: Promise<TodoTaskItem | null> =
+        taskDraft && optTaskId
+          ? (async () => {
+              const token = await getAccessToken();
+              if (!token) throw new GoogleApiAuthError();
+
+              let activeListIds = taskListIds;
+              if (activeListIds[taskDraft.category].startsWith('preview-')) {
+                activeListIds = await ensureDualGoogleTaskLists(token);
+                setTaskListIds(activeListIds);
+              }
+              const listId = activeListIds[taskDraft.category];
+              const created = await createGoogleTask(
+                token,
+                listId,
+                taskDraft.category,
+                taskDraft
+              );
+
+              if (deletedTempIdsRef.current.has(optTaskId)) {
+                deletedTempIdsRef.current.delete(optTaskId);
+                toggledTempStatesRef.current.delete(optTaskId);
+                if (created.taskListId) {
+                  void deleteGoogleTask(token, created.taskListId, created.id).catch(
+                    () => undefined
+                  );
+                }
+                return null;
+              }
+
+              const toggledState = toggledTempStatesRef.current.get(optTaskId);
+              if (toggledState !== undefined) {
+                toggledTempStatesRef.current.delete(optTaskId);
+                if (created.taskListId) {
+                  void toggleGoogleTask(
+                    token,
+                    created.taskListId,
+                    created.id,
+                    toggledState.completed
+                  ).catch(() => undefined);
+                }
+              }
+
+              const reconciledTask: TodoTaskItem = {
+                ...created,
+                workType: taskDraft.workType,
+                subjectId: taskDraft.subjectId,
+                calendarEventId: optCalId,
+                completed: toggledState ? toggledState.completed : created.completed,
+                completedAt: toggledState ? toggledState.completedAt : created.completedAt,
+              };
+
+              setTasks((prev) =>
+                prev.map((t) =>
+                  t.id === optTaskId
+                    ? {
+                        ...reconciledTask,
+                        calendarEventId: t.calendarEventId ?? reconciledTask.calendarEventId,
+                      }
+                    : t
+                )
+              );
+              if (optCalId) {
+                setEvents((prev) =>
+                  prev.map((ev) =>
+                    ev.linkedTaskId === optTaskId
+                      ? { ...ev, linkedTaskId: created.id }
+                      : ev
+                  )
+                );
+              }
+              return reconciledTask;
+            })()
+          : Promise.resolve(null);
+
+      if (optTaskId) {
+        inFlightTaskCreationsRef.current.set(optTaskId, taskPromise);
+      }
+
+      const eventPromise: Promise<CalendarEventItem | null> =
+        calDraft && optCalId
+          ? (async () => {
+              const token = await getAccessToken();
+              if (!token) throw new GoogleApiAuthError();
+
+              const resolvedTask = await taskPromise.catch(() => null);
+              const linkedTaskId = resolvedTask?.id ?? calDraft.linkedTaskId;
+
+              const created = await createGoogleCalendarEvent(token, {
+                ...calDraft,
+                linkedTaskId,
+              });
+
+              if (deletedTempIdsRef.current.has(optCalId)) {
+                deletedTempIdsRef.current.delete(optCalId);
+                void deleteGoogleCalendarEvent(
+                  token,
+                  created.id,
+                  created.calendarId
+                ).catch(() => undefined);
+                return null;
+              }
+
+              const matchedForEvent = matchSubjectInModules(
+                `${calDraft.title} ${calDraft.description ?? ''}`,
+                modules,
+                calDraft.subjectId
+              );
+              const resolvedSubjectLabel =
+                matchedForEvent?.subject.name ||
+                matchedForEvent?.subject.code ||
+                undefined;
+
+              const reconciledEvent: CalendarEventItem = {
+                ...created,
+                subjectLabel: resolvedSubjectLabel ?? created.subjectLabel,
+                workType: calDraft.workType ?? created.workType,
+                linkedTaskId: linkedTaskId ?? created.linkedTaskId,
+              };
+
+              setEvents((prev) =>
+                prev.map((ev) => (ev.id === optCalId ? reconciledEvent : ev))
+              );
+              const targetTaskIdForCal = resolvedTask?.id ?? calDraft.linkedTaskId;
+              if (targetTaskIdForCal) {
+                setTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === targetTaskIdForCal || t.calendarEventId === optCalId
+                      ? { ...t, calendarEventId: created.id }
+                      : t
+                  )
+                );
+              }
+              return reconciledEvent;
+            })()
+          : Promise.resolve(null);
+
+      if (optCalId) {
+        inFlightEventCreationsRef.current.set(optCalId, eventPromise);
+      }
+
+      void Promise.all([taskPromise, eventPromise])
+        .then(() => {
+          lastSyncAtRef.current = Date.now();
+        })
+        .catch((err: unknown) => {
+          if (err instanceof GoogleApiAuthError) {
+            clearCachedAccessToken();
+            setNeedsAuth(true);
+          }
+          if (optTaskId) {
+            setTasks((prev) => prev.filter((t) => t.id !== optTaskId));
+          }
+          if (optCalId) {
+            setEvents((prev) => prev.filter((ev) => ev.id !== optCalId));
+          }
+          setWorkspaceError(
+            err instanceof Error
+              ? err.message
+              : 'Could not save to Google Workspace.'
+          );
+        })
+        .finally(() => {
+          if (optTaskId) inFlightTaskCreationsRef.current.delete(optTaskId);
+          if (optCalId) inFlightEventCreationsRef.current.delete(optCalId);
+          inFlightMutationCountRef.current = Math.max(
+            0,
+            inFlightMutationCountRef.current - 1
+          );
+        });
+      return;
+    }
+
+    if (
+      confirmed.type === 'delete_calendar_event' &&
+      confirmed.targetEvent
+    ) {
+      const ev = confirmed.targetEvent;
+      const pairedTasks = findPairedTasksForCalendarEvent(ev, tasks);
+      const pairedTaskIds = new Set(pairedTasks.map((t) => t.id));
+
+      deletedTempIdsRef.current.add(ev.id);
+      if (ev.source === 'google' && !inFlightEventCreationsRef.current.has(ev.id)) {
+        deletedRemoteIdsRef.current.add(ev.id);
+      }
+      for (const task of pairedTasks) {
+        deletedTempIdsRef.current.add(task.id);
+        if (task.source === 'google' && !inFlightTaskCreationsRef.current.has(task.id)) {
+          deletedRemoteIdsRef.current.add(task.id);
+        }
+      }
+
+      setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+      if (pairedTaskIds.size > 0) {
+        setTasks((prev) => prev.filter((t) => !pairedTaskIds.has(t.id)));
+      }
+
+      const pendingEvPromise = inFlightEventCreationsRef.current.get(ev.id);
+      const needsRemoteEvDelete =
+        Boolean(pendingEvPromise) || (ev.source === 'google' && isGoogleConnected);
+      const remoteTasksToDelete = pairedTasks.filter(
+        (t) =>
+          inFlightTaskCreationsRef.current.has(t.id) ||
+          (t.source === 'google' && Boolean(t.taskListId) && isGoogleConnected)
       );
-      setPendingConfirmation(null);
-    } finally {
-      setIsConfirmingAction(false);
+
+      if (needsRemoteEvDelete || remoteTasksToDelete.length > 0) {
+        inFlightMutationCountRef.current += 1;
+        void (async () => {
+          try {
+            const token = await getAccessToken();
+            if (!token) throw new GoogleApiAuthError();
+
+            if (pendingEvPromise) {
+              const resolvedEv = await pendingEvPromise.catch(() => null);
+              if (resolvedEv) {
+                await deleteGoogleCalendarEvent(
+                  token,
+                  resolvedEv.id,
+                  resolvedEv.calendarId
+                ).catch(() => undefined);
+              }
+            } else if (ev.source === 'google') {
+              await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
+            }
+
+            await Promise.all(
+              remoteTasksToDelete.map(async (t) => {
+                const pendingTask = inFlightTaskCreationsRef.current.get(t.id);
+                if (pendingTask) {
+                  const resolvedTask = await pendingTask.catch(() => null);
+                  if (resolvedTask?.taskListId) {
+                    await deleteGoogleTask(
+                      token,
+                      resolvedTask.taskListId,
+                      resolvedTask.id
+                    ).catch(() => undefined);
+                  }
+                } else if (t.source === 'google' && t.taskListId) {
+                  await deleteGoogleTask(token, t.taskListId, t.id);
+                }
+              })
+            );
+            lastSyncAtRef.current = Date.now();
+          } catch (err: unknown) {
+            if (err instanceof GoogleApiAuthError) {
+              clearCachedAccessToken();
+              setNeedsAuth(true);
+            }
+            deletedRemoteIdsRef.current.delete(ev.id);
+            for (const t of pairedTasks) deletedRemoteIdsRef.current.delete(t.id);
+            setEvents((prev) =>
+              prev.some((item) => item.id === ev.id) ? prev : [...prev, ev]
+            );
+            if (pairedTasks.length > 0) {
+              setTasks((prev) => {
+                const existingIds = new Set(prev.map((t) => t.id));
+                return [...pairedTasks.filter((t) => !existingIds.has(t.id)), ...prev];
+              });
+            }
+            setWorkspaceError(
+              err instanceof Error
+                ? err.message
+                : 'Failed to delete from Google Workspace.'
+            );
+          } finally {
+            inFlightMutationCountRef.current = Math.max(
+              0,
+              inFlightMutationCountRef.current - 1
+            );
+          }
+        })();
+      }
+      return;
+    }
+
+    if (confirmed.type === 'toggle_task' && confirmed.targetTask) {
+      handleToggleChecklistTask(confirmed.targetTask);
+      return;
+    }
+
+    if (confirmed.type === 'delete_task' && confirmed.targetTask) {
+      const task = confirmed.targetTask;
+      const pairedEvents = findPairedEventsForTask(task, events);
+      const pairedEventIds = new Set(pairedEvents.map((ev) => ev.id));
+
+      deletedTempIdsRef.current.add(task.id);
+      if (task.source === 'google' && !inFlightTaskCreationsRef.current.has(task.id)) {
+        deletedRemoteIdsRef.current.add(task.id);
+      }
+      for (const ev of pairedEvents) {
+        deletedTempIdsRef.current.add(ev.id);
+        if (ev.source === 'google' && !inFlightEventCreationsRef.current.has(ev.id)) {
+          deletedRemoteIdsRef.current.add(ev.id);
+        }
+      }
+
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
+      if (pairedEventIds.size > 0) {
+        setEvents((prev) => prev.filter((ev) => !pairedEventIds.has(ev.id)));
+      }
+
+      const pendingTaskPromise = inFlightTaskCreationsRef.current.get(task.id);
+      const needsRemoteTaskDelete =
+        Boolean(pendingTaskPromise) ||
+        (task.source === 'google' && Boolean(task.taskListId) && isGoogleConnected);
+      const remoteEventsToDelete = pairedEvents.filter(
+        (ev) =>
+          inFlightEventCreationsRef.current.has(ev.id) ||
+          (ev.source === 'google' && isGoogleConnected)
+      );
+
+      if (needsRemoteTaskDelete || remoteEventsToDelete.length > 0) {
+        inFlightMutationCountRef.current += 1;
+        void (async () => {
+          try {
+            const token = await getAccessToken();
+            if (!token) throw new GoogleApiAuthError();
+
+            if (pendingTaskPromise) {
+              const resolvedTask = await pendingTaskPromise.catch(() => null);
+              if (resolvedTask?.taskListId) {
+                await deleteGoogleTask(
+                  token,
+                  resolvedTask.taskListId,
+                  resolvedTask.id
+                ).catch(() => undefined);
+              }
+            } else if (task.source === 'google' && task.taskListId) {
+              await deleteGoogleTask(token, task.taskListId, task.id);
+            }
+
+            await Promise.all(
+              remoteEventsToDelete.map(async (ev) => {
+                const pendingEv = inFlightEventCreationsRef.current.get(ev.id);
+                if (pendingEv) {
+                  const resolvedEv = await pendingEv.catch(() => null);
+                  if (resolvedEv) {
+                    await deleteGoogleCalendarEvent(
+                      token,
+                      resolvedEv.id,
+                      resolvedEv.calendarId
+                    ).catch(() => undefined);
+                  }
+                } else if (ev.source === 'google') {
+                  await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
+                }
+              })
+            );
+            lastSyncAtRef.current = Date.now();
+          } catch (err: unknown) {
+            if (err instanceof GoogleApiAuthError) {
+              clearCachedAccessToken();
+              setNeedsAuth(true);
+            }
+            deletedRemoteIdsRef.current.delete(task.id);
+            for (const ev of pairedEvents) deletedRemoteIdsRef.current.delete(ev.id);
+            setTasks((prev) =>
+              prev.some((t) => t.id === task.id) ? prev : [task, ...prev]
+            );
+            if (pairedEvents.length > 0) {
+              setEvents((prev) => {
+                const existingIds = new Set(prev.map((ev) => ev.id));
+                return [
+                  ...prev,
+                  ...pairedEvents.filter((ev) => !existingIds.has(ev.id)),
+                ];
+              });
+            }
+            setWorkspaceError(
+              err instanceof Error
+                ? err.message
+                : 'Failed to delete from Google Workspace.'
+            );
+          } finally {
+            inFlightMutationCountRef.current = Math.max(
+              0,
+              inFlightMutationCountRef.current - 1
+            );
+          }
+        })();
+      }
     }
   };
 
-  const handleQuickSaveCalendarBlock = async (draft: QuickCalendarBlockDraft) => {
+  const handleQuickSaveCalendarBlock = (draft: QuickCalendarBlockDraft) => {
     const cleanTitle = draft.title.trim();
     if (!cleanTitle) return;
     const cls = resolveDraftClassification(cleanTitle, modules, {
       forcedCategory: draft.category,
       forcedWorkType: draft.workType,
     });
-    const includeTask = cls.isStudy ? true : Boolean(draft.includeTask);
+    const includeTask =
+      draft.lockedContext === 'study_task' ||
+      draft.lockedContext === 'daily_task'
+        ? false
+        : true;
+    const resolvedSubjectId = draft.subjectId ?? cls.subjectId;
+    const matchedResolved = resolvedSubjectId
+      ? matchSubjectInModules(cleanTitle, modules, resolvedSubjectId)
+      : null;
+    const resolvedColorId =
+      cls.isStudy && cls.workType && matchedResolved
+        ? resolveStudyBlockColorId(
+            cls.workType,
+            matchedResolved.subject,
+            matchedResolved.module
+          )
+        : cls.colorId;
 
-    await handleExecuteConfirmation({
+    handleExecuteConfirmation({
       type: 'create_combined',
       title: 'Add to Cadence',
       description: '',
       confirmLabel: 'Save',
-      lockedContext: 'general',
+      lockedContext: draft.lockedContext ?? 'general',
       includeCalendar: true,
       includeTask,
       calendarDraft: {
@@ -1946,20 +2269,21 @@ export default function App() {
         endTime: draft.endTime,
         isAllDay: false,
         isReminder: false,
-        location: '',
-        description: '',
+        location: draft.location ?? '',
+        description: draft.description ?? '',
         recurrenceFrequency: 'none',
-        colorId: cls.colorId,
+        colorId: resolvedColorId,
         workType: cls.workType,
-        subjectId: cls.subjectId,
+        subjectId: resolvedSubjectId,
+        linkedTaskId: draft.linkedTaskId,
       },
       taskDraft: {
         title: cleanTitle,
-        notes: '',
-        dueDate: draft.date,
+        notes: draft.notes ?? '',
+        dueDate: draft.dueDate ?? draft.date,
         category: cls.category,
         workType: cls.workType,
-        subjectId: cls.subjectId,
+        subjectId: resolvedSubjectId,
       },
     });
   };
@@ -2000,7 +2324,7 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      <main className="flex-1 w-full max-w-[1760px] mx-auto pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] sm:px-6 xl:px-8 pt-3.5 sm:py-4 pb-[calc(1.75rem+env(safe-area-inset-bottom))] space-y-4">
+      <main className="flex-1 w-full max-w-[1620px] mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 xl:px-8 pt-3.5 sm:py-4 pb-[calc(1.75rem+env(safe-area-inset-bottom))] space-y-4">
         {workspaceError && (
           <div
             role="alert"
@@ -2019,20 +2343,21 @@ export default function App() {
 
         {activeSection === 'overview' && (
           <div key="view-overview" className="cadence-fade-in space-y-4">
-            <QuickCommandBar onSubmit={handleQuickBarSubmit} />
-
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_384px] gap-4 items-start lg:items-stretch">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_420px] gap-4 items-start lg:items-stretch">
               {/* Left: Wide Google Calendar Window (with inset expand option) */}
-              <div className="min-w-0">
+              <div ref={calendarContainerRef} className="min-w-0 scroll-mt-16">
                 <CalendarOverview
                   events={displayEvents}
                   calendarTasks={tasks}
+                  taskHistory={taskHistory}
                   submissionAssignments={assignments}
                   modules={modules}
                   todayKey={todayKey}
                   isLoading={isLoadingCalendar}
                   isConnected={isGoogleConnected}
                   externalDraftPreview={externalDraftPreview}
+                  placementDraft={pendingCalendarPlacement}
+                  onCancelPlacement={() => setPendingCalendarPlacement(null)}
                   onRefresh={handleRefreshCalendar}
                   onRangeChange={handleCalendarRangeChange}
                   onOpenNewEvent={handleOpenManualNewEvent}
@@ -2050,8 +2375,7 @@ export default function App() {
                     modules={modules}
                     historyCount={taskHistory.length}
                     isLoading={isLoadingTasks}
-                    showQuickAdd={false}
-                    onAddAutoTask={handleAddAutoChecklistTask}
+                    onAddTask={handleOpenAddTask}
                     onToggleTask={handleToggleChecklistTask}
                     onDeleteTask={handleDeleteChecklistTask}
                     onScheduleStudyBlock={handleScheduleTaskBlock}
@@ -2078,6 +2402,7 @@ export default function App() {
                     onUpdateAssignmentNote={handleUpdateAssignmentNote}
                     onDeleteAssignment={handleDeleteAssignment}
                     onAddManualExam={handleAddManualExam}
+                    onUpdateExam={handleUpdateExam}
                     onDeleteExam={handleDeleteExam}
                   />
                   </div>
@@ -2089,7 +2414,7 @@ export default function App() {
             <div
               className={`grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch ${
                 habitsPausedSince === null
-                  ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_408px]'
+                  ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_420px]'
                   : ''
               }`}
             >
@@ -2158,6 +2483,7 @@ export default function App() {
               onUpdateAssignmentNote={handleUpdateAssignmentNote}
               onDeleteAssignment={handleDeleteAssignment}
               onAddManualExam={handleAddManualExam}
+              onUpdateExam={handleUpdateExam}
               onDeleteExam={handleDeleteExam}
             />
           </div>
@@ -2170,6 +2496,7 @@ export default function App() {
         isSubmitting={isConfirmingAction}
         onCancel={() => setPendingConfirmation(null)}
         onConfirm={handleExecuteConfirmation}
+        onPlaceOnCalendar={(draft) => activateUpcomingPlacement(draft)}
       />
 
       <TaskHistoryModal

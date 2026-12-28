@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addMinutesToTimeString,
   buildAutonomousPlan,
+  buildQuickBarSubjectPlacementDraft,
   buildRRule,
   classifyChecklistCategory,
   computeDayEventLayout,
@@ -2412,5 +2413,863 @@ test('getHabitMonthWeekWindow stretches Weeks 1-4 to 7 days and sizes Week 5 (29
   assert.equal(novW4.monthIndex, 10);
   assert.equal(novW4.weekNumber, 4);
   assert.equal(novW4.dates.length, 7);
+});
+
+test('findPairedTasksForCalendarEvent and findPairedEventsForTask cascade study blocks accurately without touching timetable classes', async () => {
+  const { findPairedEventsForTask, findPairedTasksForCalendarEvent } = await import('./schedule');
+
+  const tasks = [
+    {
+      id: 't-linked',
+      title: 'Prep: Algorithms Midterm',
+      completed: false,
+      category: 'study_uni' as const,
+      workType: 'study' as const,
+      calendarEventId: 'ev-linked',
+      source: 'preview' as const,
+      updatedAt: '2026-12-10T09:00:00',
+    },
+    {
+      id: 't-title',
+      title: 'Lab 4 Benchmarks',
+      completed: false,
+      category: 'study_uni' as const,
+      workType: 'assignment' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-10T09:00:00',
+    },
+    {
+      id: 't-daily',
+      title: 'Lab 4 Benchmarks',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-10T09:00:00',
+    },
+  ];
+
+  const events = [
+    {
+      id: 'ev-linked',
+      title: 'Study · Prep: Algorithms Midterm',
+      start: '2026-12-10T10:00:00',
+      end: '2026-12-10T11:30:00',
+      isAllDay: false,
+      workType: 'study' as const,
+      linkedTaskId: 't-linked',
+      source: 'preview' as const,
+    },
+    {
+      id: 'ev-title',
+      title: 'Work: Lab 4 Benchmarks',
+      start: '2026-12-11T14:00:00',
+      end: '2026-12-11T15:30:00',
+      isAllDay: false,
+      workType: 'assignment' as const,
+      source: 'preview' as const,
+    },
+    {
+      id: 'ev-timetable',
+      title: 'Prep: Algorithms Midterm',
+      start: '2026-12-12T09:00:00',
+      end: '2026-12-12T10:30:00',
+      isAllDay: false,
+      calendarName: 'MyTimetable',
+      isReadOnlyCalendar: true,
+      source: 'google' as const,
+    },
+    {
+      id: 'submission-ev-1',
+      title: 'Lab 4 Benchmarks',
+      start: '2026-12-12T23:59:00',
+      end: '2026-12-12T23:59:00',
+      isAllDay: false,
+      workType: 'submission' as const,
+      source: 'preview' as const,
+    },
+  ];
+
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(events[0], tasks).map((t) => t.id),
+    ['t-linked']
+  );
+  // Title fallback pairs editable Work event with Study & Work task, ignoring daily_life task
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(events[1], tasks).map((t) => t.id),
+    ['t-title']
+  );
+  // Timetable / read-only calendar events never cascade-delete To-Do tasks
+  assert.deepEqual(findPairedTasksForCalendarEvent(events[2], tasks), []);
+
+  assert.deepEqual(
+    findPairedEventsForTask(tasks[0], events).map((ev) => ev.id),
+    ['ev-linked']
+  );
+  assert.deepEqual(
+    findPairedEventsForTask(tasks[1], events).map((ev) => ev.id),
+    ['ev-title']
+  );
+  assert.deepEqual(findPairedEventsForTask(tasks[2], events), []);
+
+  // Explicitly linked Daily Uni Life task + reminder event pair symmetrically
+  const dailyTask = {
+    id: 't-daily-linked',
+    title: 'Dentist appointment',
+    completed: false,
+    category: 'daily_life' as const,
+    calendarEventId: 'ev-daily-linked',
+    source: 'preview' as const,
+    updatedAt: '2026-12-10T09:00:00',
+  };
+  const dailyReminder = {
+    id: 'ev-daily-linked',
+    title: 'Dentist appointment',
+    start: '2026-12-13T09:00:00',
+    end: '2026-12-13T09:00:00',
+    isAllDay: false,
+    isReminder: true,
+    linkedTaskId: 't-daily-linked',
+    source: 'preview' as const,
+  };
+  const dailyTimetable = {
+    id: 'ev-daily-timetable',
+    title: 'Dentist appointment',
+    start: '2026-12-13T09:00:00',
+    end: '2026-12-13T10:00:00',
+    isAllDay: false,
+    calendarName: 'MyTimetable',
+    isReadOnlyCalendar: true,
+    linkedTaskId: 't-daily-linked',
+    source: 'google' as const,
+  };
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(dailyReminder, [dailyTask, ...tasks]).map(
+      (t) => t.id
+    ),
+    ['t-daily-linked']
+  );
+  assert.deepEqual(
+    findPairedEventsForTask(dailyTask, [dailyReminder, dailyTimetable, ...events]).map(
+      (ev) => ev.id
+    ),
+    ['ev-daily-linked']
+  );
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(dailyTimetable, [dailyTask]),
+    []
+  );
+});
+
+test('Upcoming placement drafts classify Assignments as work, Exams as study, and strip exam room locations', async () => {
+  const {
+    buildUpcomingAssignmentScheduleDraft,
+    buildUpcomingExamScheduleDraft,
+  } = await import('./schedule');
+
+  const modules = [
+    {
+      id: 'mod-2',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-se', code: 'SE', name: 'Smart Environments', ecs: 5, colorId: '9' },
+        { id: 'sub-math', code: 'MATH2', name: 'Mathematics 2', ecs: 5, colorId: '5' },
+      ],
+    },
+  ];
+
+  const assignDraft = buildUpcomingAssignmentScheduleDraft(
+    {
+      id: 'a-se',
+      courseId: 'SE',
+      courseCode: 'SE',
+      courseName: 'Smart Environments',
+      title: 'Sensor Pipeline Prototype',
+      dueAt: '2027-01-12T23:59:00',
+      pointsPossible: 100,
+      rawDescription: '<p>Build serial parser</p>',
+      plainDescription: 'Build serial parser',
+      hasDescription: true,
+      source: 'canvas',
+    },
+    modules
+  );
+  assert.equal(assignDraft.workType, 'assignment');
+  assert.equal(assignDraft.category, 'study_uni');
+  assert.equal(assignDraft.lockedContext, 'assignment');
+  assert.equal(assignDraft.location, '');
+  assert.equal(assignDraft.title, 'Work on Sensor Pipeline Prototype');
+  assert.equal(assignDraft.subjectId, 'sub-se');
+
+  const examDraft = buildUpcomingExamScheduleDraft(
+    {
+      id: 'ex-math',
+      subjectId: 'sub-math',
+      courseCode: 'MATH2',
+      courseName: 'Mathematics 2',
+      title: 'Linear Algebra Final',
+      dateTime: '2027-01-15T08:45:00',
+      location: 'Hall: NH 207, Hall: NH 209',
+      isRetake: false,
+      source: 'calendar',
+    },
+    modules
+  );
+  assert.equal(examDraft.workType, 'study');
+  assert.equal(examDraft.category, 'study_uni');
+  assert.equal(examDraft.lockedContext, 'exam_prep');
+  assert.equal(examDraft.location, '');
+  assert.equal(examDraft.notes, '');
+  assert.equal(examDraft.description, 'Exam study session');
+  assert.equal(examDraft.title, 'Study for Linear Algebra Final');
+  assert.equal(examDraft.subjectId, 'sub-math');
+});
+
+test('computeDayEventLayout preserves exact grid proportions down to 15 minutes and aligns 8:45-10:30 blocks', () => {
+  const layout = computeDayEventLayout(
+    [
+      {
+        id: 'ev-15m',
+        title: 'Quick Sync',
+        start: new Date(2027, 0, 4, 9, 0).toISOString(),
+        end: new Date(2027, 0, 4, 9, 15).toISOString(),
+        isAllDay: false,
+        source: 'preview',
+      },
+      {
+        id: 'ev-lecture',
+        title: 'Introduction to Engineering, Maths 2',
+        start: new Date(2027, 0, 4, 8, 45).toISOString(),
+        end: new Date(2027, 0, 4, 10, 30).toISOString(),
+        isAllDay: false,
+        source: 'google',
+      },
+    ],
+    6,
+    24
+  );
+
+  const quickSync = layout.find((l) => l.event.id === 'ev-15m')!;
+  const lecture = layout.find((l) => l.event.id === 'ev-lecture')!;
+
+  // Total grid height = 18h = 1080 min
+  // 09:00-09:15 (offset = 180 min -> 16.6667%, duration = 15 min -> 1.3889%)
+  assert.ok(Math.abs(quickSync.topPct - (180 / 1080) * 100) < 0.001);
+  assert.ok(Math.abs(quickSync.heightPct - (15 / 1080) * 100) < 0.001);
+
+  // 08:45-10:30 (offset = 165 min -> 15.2778%, duration = 105 min -> 9.7222%)
+  assert.ok(Math.abs(lecture.topPct - (165 / 1080) * 100) < 0.001);
+  assert.ok(Math.abs(lecture.heightPct - (105 / 1080) * 100) < 0.001);
+});
+
+test('Study for / Work on prefixes classify correctly, avoid Exam false positives, and pair for cascade delete', async () => {
+  const {
+    buildUpcomingAssignmentScheduleDraft,
+    buildUpcomingExamScheduleDraft,
+    classifyCalendarEventExam,
+    findPairedEventsForTask,
+    findPairedTasksForCalendarEvent,
+    isStudyBlockEvent,
+  } = await import('./schedule');
+
+  assert.equal(inferWorkTypeFromText('Study for Linear Algebra Written Exam'), 'study');
+  assert.equal(inferWorkTypeFromText('Work on Sensor Calibration Report'), 'assignment');
+
+  const studyEvent = {
+    id: 'ev-study-for',
+    title: 'Study for Linear Algebra Written Exam',
+    start: '2027-01-10T10:00:00',
+    end: '2027-01-10T11:30:00',
+    isAllDay: false,
+    workType: 'study' as const,
+    source: 'preview' as const,
+  };
+  const workEvent = {
+    id: 'ev-work-on',
+    title: 'Work on Sensor Calibration Report',
+    start: '2027-01-11T14:00:00',
+    end: '2027-01-11T15:30:00',
+    isAllDay: false,
+    workType: 'assignment' as const,
+    source: 'preview' as const,
+  };
+
+  assert.equal(classifyCalendarEventExam(studyEvent).isExam, false);
+  assert.equal(classifyCalendarEventExam(workEvent).isExam, false);
+  assert.equal(isStudyBlockEvent(studyEvent), true);
+  assert.equal(isStudyBlockEvent(workEvent), true);
+
+  const tasks = [
+    {
+      id: 't-study-for',
+      title: 'Study for Linear Algebra Written Exam',
+      category: 'study_uni' as const,
+      completed: false,
+      updatedAt: '2027-01-10T10:00:00Z',
+      source: 'preview' as const,
+    },
+    {
+      id: 't-base-title',
+      title: 'Sensor Calibration Report',
+      category: 'study_uni' as const,
+      completed: false,
+      updatedAt: '2027-01-11T14:00:00Z',
+      source: 'preview' as const,
+    },
+  ];
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(studyEvent, tasks).map((t) => t.id),
+    ['t-study-for']
+  );
+  assert.deepEqual(
+    findPairedTasksForCalendarEvent(workEvent, tasks).map((t) => t.id),
+    ['t-base-title']
+  );
+  assert.deepEqual(
+    findPairedEventsForTask(tasks[0], [studyEvent, workEvent]).map((e) => e.id),
+    ['ev-study-for']
+  );
+  assert.deepEqual(
+    findPairedEventsForTask(tasks[1], [studyEvent, workEvent]).map((e) => e.id),
+    ['ev-work-on']
+  );
+
+  // Prefixing is idempotent when title already starts with "Work on" or "Study for"
+  const alreadyWork = buildUpcomingAssignmentScheduleDraft(
+    {
+      id: 'a-dup',
+      courseId: 'SE',
+      courseCode: 'SE',
+      courseName: 'Smart Environments',
+      title: 'Work on Lab 3',
+      dueAt: '2027-01-12T23:59:00',
+      pointsPossible: null,
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      source: 'canvas',
+    },
+    []
+  );
+  const alreadyStudy = buildUpcomingExamScheduleDraft(
+    {
+      id: 'e-dup',
+      courseCode: 'MATH2',
+      courseName: 'Mathematics 2',
+      title: 'Study for Linear Algebra Final',
+      dateTime: '2027-01-15T08:45:00',
+      isRetake: false,
+      source: 'manual',
+    },
+    []
+  );
+  assert.equal(alreadyWork.title, 'Work on Lab 3');
+  assert.equal(alreadyStudy.title, 'Study for Linear Algebra Final');
+});
+
+test('Retake detection recognizes compound, multi-line, Dutch, and labeled TimeEdit/Canvas formats without prose false positives', async () => {
+  const { classifyTimetableActivity } = await import('./schedule');
+
+  const modules = [
+    {
+      id: 'mod-2',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-math', code: 'MATH2', name: 'Mathematics 2', ecs: 2.5, colorId: '5' },
+        { id: 'sub-se', code: 'SE', name: 'Smart Environments', ecs: 5, colorId: '9' },
+      ],
+    },
+  ];
+
+  const retakeEvents = [
+    {
+      id: 'ev-r1',
+      title: 'Mathematics 2',
+      description: 'Teacher\nExam Written Resit\nID 101',
+      start: '2027-02-01T08:45:00',
+      end: '2027-02-01T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r2',
+      title: 'Smart Environments',
+      description: 'Teacher\nExam Chromebook Retake\nID 102',
+      start: '2027-02-02T08:45:00',
+      end: '2027-02-02T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r3',
+      title: 'Mathematics 2',
+      description: 'Teacher\nResit\nExam Written\nID 103',
+      start: '2027-02-03T08:45:00',
+      end: '2027-02-03T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r4',
+      title: 'Mathematics 2',
+      description: 'Exam Written\nExam type: Retake',
+      start: '2027-02-04T08:45:00',
+      end: '2027-02-04T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r5',
+      title: 'Mathematics 2',
+      description: 'Exam Written\nOccasion: 2nd opportunity',
+      start: '2027-02-05T08:45:00',
+      end: '2027-02-05T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r6',
+      title: 'Mathematics 2 - 2nd chance',
+      description: 'Exam Written',
+      start: '2027-02-06T08:45:00',
+      end: '2027-02-06T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r7',
+      title: 'Mathematics 2 Re-take',
+      description: 'Exam Written',
+      start: '2027-02-07T08:45:00',
+      end: '2027-02-07T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r8',
+      title: 'Herexamen Mathematics 2',
+      description: 'Exam Written',
+      start: '2027-02-08T08:45:00',
+      end: '2027-02-08T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r9',
+      title: 'Mathematics 2 Exam (R)',
+      description: 'Exam Written',
+      start: '2027-02-09T08:45:00',
+      end: '2027-02-09T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+    {
+      id: 'ev-r10',
+      title: 'Mathematics 2 Exam (her)',
+      description: 'Exam Written',
+      start: '2027-02-10T08:45:00',
+      end: '2027-02-10T10:45:00',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+  ];
+
+  const extractedRetakes = extractExamsFromCalendarEvents(retakeEvents, modules);
+  assert.equal(extractedRetakes.length, retakeEvents.length);
+  for (const ex of extractedRetakes) {
+    assert.equal(ex.isRetake, true, `Expected ${ex.title} (${ex.id}) to be detected as retake`);
+  }
+
+  // Prose mentioning retake should NOT turn a normal exam into a retake
+  const normalWithNote = extractExamsFromCalendarEvents(
+    [
+      {
+        id: 'ev-normal-note',
+        title: 'Mathematics 2',
+        description: 'Exam Written\nNote: retake is scheduled next quarter',
+        start: '2027-01-12T08:45:00',
+        end: '2027-01-12T10:45:00',
+        isAllDay: false,
+        source: 'google' as const,
+      },
+    ],
+    modules
+  );
+  assert.equal(normalWithNote.length, 1);
+  assert.equal(normalWithNote[0].isRetake, false);
+
+  // Exam review (resit) must remain exam_review, NOT an exam
+  const reviewEvent = {
+    id: 'ev-review-resit',
+    title: 'Mathematics 2',
+    description: 'Exam review (resit)',
+    start: '2027-02-12T10:45:00',
+    end: '2027-02-12T12:00:00',
+    isAllDay: false,
+    source: 'google' as const,
+  };
+  assert.equal(classifyTimetableActivity(reviewEvent).kind, 'exam_review');
+  assert.equal(extractExamsFromCalendarEvents([reviewEvent], modules).length, 0);
+
+  // Canvas JSON exam normalization recognizes 2nd chance / Herexamen / (R)
+  const parsedCanvasRetake = normalizeParsedCanvasExam(
+    {
+      courseCode: 'MATH2',
+      title: 'Calculus Exam (her)',
+      dateTime: '2027-02-15T09:00:00',
+    },
+    0
+  );
+  assert.equal(parsedCanvasRetake.isRetake, true);
+});
+
+test('mergeCalendarAndStoredExams and buildAutonomousPlan keep Normal and Retake exams with identical course/title separate', () => {
+  const modules = [
+    {
+      id: 'mod-2',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-math', code: 'MATH2', name: 'Mathematics 2', ecs: 2.5, colorId: '5' },
+      ],
+    },
+  ];
+
+  const storedNormal = {
+    id: 'exam-math-normal',
+    subjectId: 'sub-math',
+    courseCode: 'MATH2',
+    courseName: 'Mathematics 2',
+    title: 'Mathematics 2',
+    dateTime: '2027-01-12T08:45:00',
+    location: 'NH 207',
+    isRetake: false,
+    source: 'manual' as const,
+  };
+
+  const calRetakeEvent = {
+    id: 'ev-math-retake',
+    title: 'Mathematics 2',
+    description: 'Exam Written Resit',
+    location: 'NH 209',
+    start: '2027-02-09T08:45:00',
+    end: '2027-02-09T10:45:00',
+    isAllDay: false,
+    source: 'google' as const,
+  };
+
+  const merged = mergeCalendarAndStoredExams([storedNormal], [calRetakeEvent], modules);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.filter((e) => !e.isRetake).length, 1);
+  assert.equal(merged.filter((e) => e.isRetake).length, 1);
+
+  const plan = buildAutonomousPlan({
+    incomingModules: [],
+    incomingAssignments: [],
+    incomingExams: [
+      {
+        ...storedNormal,
+        id: 'incoming-retake',
+        dateTime: '2027-02-09T08:45:00',
+        isRetake: true,
+        source: 'canvas',
+      },
+    ],
+    existingModules: modules,
+    existingAssignments: [],
+    existingExams: [storedNormal],
+    hadCustomImport: true,
+  });
+  assert.equal(plan.exams.length, 2);
+  assert.equal(plan.exams.filter((e) => !e.isRetake).length, 1);
+  assert.equal(plan.exams.filter((e) => e.isRetake).length, 1);
+});
+
+test('buildQuickBarSubjectPlacementDraft classifies study/work subjects and honors explicit overrides', () => {
+  const modules = [
+    {
+      id: 'mod-2',
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      colorId: '9',
+      subjects: [
+        { id: 'sub-math2', code: 'MATH2', name: 'Mathematics 2', ecs: 2.5, colorId: '5' },
+        { id: 'sub-se', code: 'SE', name: 'Smart Environments', ecs: 3, colorId: '6' },
+      ],
+    },
+  ];
+
+  const studyDraft = buildQuickBarSubjectPlacementDraft('MATH2 practice integrals', modules);
+  assert.equal(studyDraft.title, 'MATH2 practice integrals');
+  assert.equal(studyDraft.category, 'study_uni');
+  assert.equal(studyDraft.workType, 'study');
+  assert.equal(studyDraft.subjectId, 'sub-math2');
+  assert.equal(studyDraft.colorId, resolveStudyBlockColorId('study', modules[0].subjects[0], modules[0]));
+  assert.equal(studyDraft.lockedContext, 'general');
+
+  const workDraft = buildQuickBarSubjectPlacementDraft('Work on SE report', modules);
+  assert.equal(workDraft.title, 'Work on SE report');
+  assert.equal(workDraft.category, 'study_uni');
+  assert.equal(workDraft.workType, 'assignment');
+  assert.equal(workDraft.subjectId, 'sub-se');
+  assert.equal(workDraft.colorId, resolveStudyBlockColorId('assignment', modules[0].subjects[1], modules[0]));
+  assert.equal(workDraft.lockedContext, 'general');
+
+  // Explicit override preserves selected subject & workType even when title omits course code
+  const overrideDraft = buildQuickBarSubjectPlacementDraft('Group meeting', modules, {
+    subjectId: 'sub-math2',
+    workType: 'study',
+    description: 'Review chapter 4',
+    notes: 'Bring notes',
+    dueDate: '2026-12-30',
+    location: 'Library',
+  });
+  assert.equal(overrideDraft.subjectId, 'sub-math2');
+  assert.equal(overrideDraft.workType, 'study');
+  assert.equal(overrideDraft.colorId, resolveStudyBlockColorId('study', modules[0].subjects[0], modules[0]));
+  assert.equal(overrideDraft.description, 'Review chapter 4');
+  assert.equal(overrideDraft.notes, 'Bring notes');
+  assert.equal(overrideDraft.dueDate, '2026-12-30');
+  assert.equal(overrideDraft.location, 'Library');
+  assert.equal(overrideDraft.includeTask, true);
+  assert.equal(overrideDraft.lockedContext, 'general');
+
+  // Linking an existing Study & Work checklist task must NOT duplicate the task
+  const linkedTaskDraft = buildQuickBarSubjectPlacementDraft('Read Ch 3', modules, {
+    subjectId: 'sub-math2',
+    workType: 'study',
+    includeTask: false,
+    lockedContext: 'study_task',
+  });
+  assert.equal(linkedTaskDraft.includeTask, false);
+  assert.equal(linkedTaskDraft.lockedContext, 'study_task');
+
+  const dailyDragDraft = buildQuickBarSubjectPlacementDraft(
+    'Dentist appointment',
+    modules,
+    {
+      category: 'daily_life',
+      lockedContext: 'daily_task',
+      includeTask: false,
+    }
+  );
+  assert.equal(dailyDragDraft.category, 'daily_life');
+  assert.equal(dailyDragDraft.workType, undefined);
+  assert.equal(dailyDragDraft.subjectId, undefined);
+  assert.equal(dailyDragDraft.includeTask, false);
+  assert.equal(dailyDragDraft.lockedContext, 'daily_task');
+});
+
+test('getCalendarBlockTextClamp expands cleanly with height while bounding overly long text', async () => {
+  const { getCalendarBlockTextClamp } = await import('./schedule');
+
+  // Short 30m Week block stays single-line
+  assert.deepEqual(getCalendarBlockTextClamp(20), {
+    titleClampClass: 'line-clamp-1',
+    subtitleClampClass: 'truncate',
+  });
+
+  // 1.5h Week block (~60px) wraps title to 2 lines and allows wrapped subtitle
+  assert.deepEqual(getCalendarBlockTextClamp(60), {
+    titleClampClass: 'line-clamp-2',
+    subtitleClampClass: 'line-clamp-2',
+  });
+
+  // Tall 3h+ Week pinned draft (~130px with resize handle) wraps neatly up to 4 lines
+  assert.deepEqual(
+    getCalendarBlockTextClamp(130, { hasResizeHandle: true }),
+    {
+      titleClampClass: 'line-clamp-4',
+      subtitleClampClass: 'line-clamp-2',
+    }
+  );
+
+  // 1h Day view block (~54px) keeps title 1-line so larger typography does not clip subtitle
+  assert.deepEqual(
+    getCalendarBlockTextClamp(54, { isDayView: true }),
+    {
+      titleClampClass: 'line-clamp-1',
+      subtitleClampClass: 'truncate',
+    }
+  );
+
+  // Tall Day view / Expanded block (~135px) caps at 5 lines max so it never gets messy
+  assert.deepEqual(
+    getCalendarBlockTextClamp(200, { isDayView: true, isExpanded: true }),
+    {
+      titleClampClass: 'line-clamp-5',
+      subtitleClampClass: 'line-clamp-2',
+    }
+  );
+});
+
+test('isCalendarEventCompleted detects checked-off linked, study, history, daily-same-day, and submission items while ignoring classes', async () => {
+  const { isCalendarEventCompleted } = await import('./schedule');
+
+  const baseDate = '2026-12-28';
+  const dailyTask = {
+    id: 'task-daily-1',
+    title: 'Morning run',
+    due: baseDate,
+    completed: false,
+    category: 'daily_life' as const,
+    calendarEventId: 'ev-daily-1',
+    source: 'preview' as const,
+    updatedAt: `${baseDate}T08:00:00.000Z`,
+  };
+  const studyTask = {
+    id: 'task-study-1',
+    title: 'MATH2 practice integrals',
+    due: baseDate,
+    completed: true,
+    category: 'study_uni' as const,
+    workType: 'study' as const,
+    subjectId: 'sub-math2',
+    source: 'preview' as const,
+    updatedAt: `${baseDate}T09:00:00.000Z`,
+  };
+  const dailyReminderTask = {
+    id: 'task-daily-2',
+    title: 'Pick up parcel',
+    due: baseDate,
+    completed: true,
+    category: 'daily_life' as const,
+    source: 'preview' as const,
+    updatedAt: `${baseDate}T10:00:00.000Z`,
+  };
+
+  const dailyTimedEv = {
+    id: 'ev-daily-1',
+    title: 'Morning run',
+    start: `${baseDate}T08:00:00.000Z`,
+    end: `${baseDate}T09:00:00.000Z`,
+    isAllDay: false,
+    linkedTaskId: 'task-daily-1',
+    source: 'preview' as const,
+  };
+  const studyEv = {
+    id: 'ev-study-1',
+    title: 'Study · MATH2 practice integrals',
+    start: `${baseDate}T11:00:00.000Z`,
+    end: `${baseDate}T12:30:00.000Z`,
+    isAllDay: false,
+    workType: 'study' as const,
+    source: 'preview' as const,
+  };
+  const reminderSameDayEv = {
+    id: 'ev-rem-same',
+    title: 'Pick up parcel',
+    start: `${baseDate}T09:00:00.000Z`,
+    end: `${baseDate}T09:00:00.000Z`,
+    isAllDay: false,
+    isReminder: true,
+    source: 'preview' as const,
+  };
+  const reminderDifferentDayEv = {
+    id: 'ev-rem-other',
+    title: 'Pick up parcel',
+    start: '2026-12-30T09:00:00.000Z',
+    end: '2026-12-30T09:00:00.000Z',
+    isAllDay: false,
+    isReminder: true,
+    source: 'preview' as const,
+  };
+  const archivedLinkedEv = {
+    id: 'ev-archived-1',
+    title: 'Gym session',
+    start: '2026-12-26T16:00:00.000Z',
+    end: '2026-12-26T17:00:00.000Z',
+    isAllDay: false,
+    linkedTaskId: 'task-archived-1',
+    source: 'preview' as const,
+  };
+  const timetableEv = {
+    id: 'ev-timetable-1',
+    title: 'MATH2 Lecture',
+    start: `${baseDate}T13:00:00.000Z`,
+    end: `${baseDate}T14:45:00.000Z`,
+    isAllDay: false,
+    isReadOnlyCalendar: true,
+    calendarName: 'TimeEdit',
+    source: 'google' as const,
+  };
+  const submissionAssignment = {
+    id: 'assign-1',
+    courseId: 'c1',
+    courseCode: 'MATH2',
+    courseName: 'Mathematics 2',
+    title: 'Problem Set 4',
+    dueAt: `${baseDate}T23:59:00.000Z`,
+    pointsPossible: 100,
+    rawDescription: null,
+    plainDescription: '',
+    hasDescription: false,
+    submitted: true,
+    source: 'canvas' as const,
+  };
+  const submissionEv = {
+    id: 'submission-ev-assign-1',
+    title: 'Submit · Problem Set 4',
+    start: `${baseDate}T23:00:00.000Z`,
+    end: `${baseDate}T23:59:00.000Z`,
+    isAllDay: false,
+    workType: 'submission' as const,
+    isReadOnlyCalendar: true,
+    source: 'preview' as const,
+  };
+
+  const history = [
+    {
+      id: 'task-archived-1',
+      title: 'Gym session',
+      category: 'daily_life' as const,
+      completedAt: '2026-12-26T18:00:00.000Z',
+    },
+  ];
+  const tasks = [dailyTask, studyTask, dailyReminderTask];
+
+  // Uncompleted linked task -> false, then completed -> true, then unchecked -> false
+  assert.equal(isCalendarEventCompleted(dailyTimedEv, tasks, [], history), false);
+  assert.equal(
+    isCalendarEventCompleted(
+      dailyTimedEv,
+      [{ ...dailyTask, completed: true }, studyTask, dailyReminderTask],
+      [],
+      history
+    ),
+    true
+  );
+
+  // Study & Work event matched by normalized title -> true
+  assert.equal(isCalendarEventCompleted(studyEv, tasks, [], history), true);
+
+  // Unlinked daily reminder matches same-day task only (does not cross out a different day)
+  assert.equal(isCalendarEventCompleted(reminderSameDayEv, tasks, [], history), true);
+  assert.equal(isCalendarEventCompleted(reminderDifferentDayEv, tasks, [], history), false);
+
+  // Archived linked task in taskHistory keeps old calendar block crossed out
+  assert.equal(isCalendarEventCompleted(archivedLinkedEv, tasks, [], history), true);
+
+  // Read-only timetable classes are never marked completed
+  assert.equal(isCalendarEventCompleted(timetableEv, tasks, [], history), false);
+
+  // Submission deadline event reflects assignment submission completion
+  assert.equal(
+    isCalendarEventCompleted(submissionEv, tasks, [submissionAssignment], history),
+    true
+  );
+  assert.equal(
+    isCalendarEventCompleted(
+      submissionEv,
+      tasks,
+      [{ ...submissionAssignment, submitted: false }],
+      history
+    ),
+    false
+  );
 });
 

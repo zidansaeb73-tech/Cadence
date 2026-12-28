@@ -140,7 +140,8 @@ export interface PendingConfirmation {
     | 'study_task'
     | 'daily_task'
     | 'general';
-  initialCategoryLocked?: boolean;
+  isMoreOptions?: boolean;
+  hideDragOption?: boolean;
   includeCalendar?: boolean;
   includeTask?: boolean;
   calendarDraft?: {
@@ -157,6 +158,7 @@ export interface PendingConfirmation {
     colorId?: string;
     workType?: StudyWorkType;
     subjectId?: string;
+    linkedTaskId?: string;
   };
   taskDraft?: {
     title: string;

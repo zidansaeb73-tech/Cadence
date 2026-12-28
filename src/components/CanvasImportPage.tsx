@@ -63,6 +63,7 @@ interface CanvasImportPageProps {
   onUpdateAssignmentNote: (assignmentId: string, note: string) => void;
   onDeleteAssignment: (assignmentId: string) => void;
   onAddManualExam: (exam: Omit<ExamItem, 'id' | 'source'>) => void;
+  onUpdateExam?: (examId: string, exam: Omit<ExamItem, 'id' | 'source'>) => void;
   onDeleteExam: (examId: string) => void;
 }
 
@@ -87,6 +88,7 @@ export function CanvasImportPage({
   onUpdateAssignmentNote,
   onDeleteAssignment,
   onAddManualExam,
+  onUpdateExam,
   onDeleteExam,
 }: CanvasImportPageProps) {
   const [rawJson, setRawJson] = useState('');
@@ -443,6 +445,7 @@ export function CanvasImportPage({
           onUpdateAssignmentNote={onUpdateAssignmentNote}
           onDeleteAssignment={onDeleteAssignment}
           onAddManualExam={onAddManualExam}
+          onUpdateExam={onUpdateExam}
           onDeleteExam={onDeleteExam}
         />
       </div>

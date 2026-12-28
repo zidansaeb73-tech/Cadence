@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock, X } from 'lucide-react';
+import { CalendarDays, Clock, X } from 'lucide-react';
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type {
   AcademicModule,
@@ -9,13 +9,17 @@ import type {
   StudyWorkType,
 } from '../types';
 import {
+  buildQuickBarSubjectPlacementDraft,
   buildRRule,
+  formatSubjectDisplayLabel,
   formatWorkTypeLabel,
   GENERAL_EVENT_COLOR_ID,
   getGoogleColorHex,
   getSubjectWorkHex,
   inferEventContext,
+  matchSubjectInModules,
   resolveStudyBlockColorId,
+  type UpcomingSchedulePlacementDraft,
 } from '../utils/schedule';
 
 const STUDY_SYMBOL_OPTIONS: Array<{ value: StudyWorkType; label: string }> = [
@@ -29,6 +33,7 @@ interface ConfirmActionModalProps {
   isSubmitting: boolean;
   onCancel: () => void;
   onConfirm: (updated: PendingConfirmation) => void;
+  onPlaceOnCalendar?: (draft: UpcomingSchedulePlacementDraft) => void;
 }
 
 export function ConfirmActionModal({
@@ -37,12 +42,18 @@ export function ConfirmActionModal({
   isSubmitting,
   onCancel,
   onConfirm,
+  onPlaceOnCalendar,
 }: ConfirmActionModalProps) {
   const [draft, setDraft] = useState<PendingConfirmation | null>(pending);
-  const [categoryLocked, setCategoryLocked] = useState(false);
   const [workTypeLocked, setWorkTypeLocked] = useState(false);
+  const [subjectLocked, setSubjectLocked] = useState(false);
   const [hasExplicitSlot, setHasExplicitSlot] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const moduleSubjects = useMemo(
+    () => modules.flatMap((mod) => mod.subjects),
+    [modules]
+  );
 
   useEffect(() => {
     setDraft(pending);
@@ -53,18 +64,16 @@ export function ConfirmActionModal({
       )
     );
     const ctx = pending?.lockedContext ?? 'general';
-    setCategoryLocked(
-      Boolean(pending?.initialCategoryLocked) ||
-        ctx === 'assignment' ||
-        ctx === 'exam_prep' ||
-        ctx === 'study_task' ||
-        ctx === 'daily_task' ||
-        Boolean(pending?.taskDraft?.category === 'study_uni')
-    );
     setWorkTypeLocked(
       ctx === 'assignment' ||
         ctx === 'exam_prep' ||
         Boolean(pending?.calendarDraft?.workType)
+    );
+    setSubjectLocked(
+      Boolean(pending?.calendarDraft?.subjectId) &&
+        (ctx === 'assignment' ||
+          ctx === 'exam_prep' ||
+          Boolean(pending?.isMoreOptions))
     );
   }, [pending]);
 
@@ -78,20 +87,24 @@ export function ConfirmActionModal({
       text,
       modules,
       draft.calendarDraft.subjectId,
-      categoryLocked ? currentCategory : undefined
+      currentCategory
     );
-  }, [draft?.calendarDraft, modules, categoryLocked, currentCategory]);
+  }, [draft?.calendarDraft, modules, currentCategory]);
 
   if (!draft) return null;
 
   const isCombined = draft.type === 'create_combined';
+  const isMoreOptions = Boolean(draft.isMoreOptions);
   const lockedContext = draft.lockedContext ?? 'general';
   const isAssignmentLocked = lockedContext === 'assignment';
   const isExamPrepLocked = lockedContext === 'exam_prep';
   const isStudyTaskLocked = lockedContext === 'study_task';
   const isDailyTaskLocked = lockedContext === 'daily_task';
   const isCategoryControlLocked =
-    isAssignmentLocked || isExamPrepLocked || isStudyTaskLocked || isDailyTaskLocked;
+    isAssignmentLocked ||
+    isExamPrepLocked ||
+    isStudyTaskLocked ||
+    isDailyTaskLocked;
   const isSymbolLocked = isAssignmentLocked || isExamPrepLocked;
 
   const cal = draft.calendarDraft;
@@ -104,19 +117,8 @@ export function ConfirmActionModal({
       : currentCategory;
   const isDailyLife = currentLockedCategory === 'daily_life';
   const includeTask =
-    isStudyTaskLocked || isDailyTaskLocked
-      ? false
-      : !isDailyLife && Boolean(task)
-      ? true
-      : Boolean(draft.includeTask && task);
-  const includeCalendar =
-    Boolean(cal) && (!isDailyLife || draft.includeCalendar !== false);
-  const destinationMode: 'both' | 'task' | 'calendar' =
-    includeTask && includeCalendar
-      ? 'both'
-      : includeTask
-      ? 'task'
-      : 'calendar';
+    isStudyTaskLocked || isDailyTaskLocked ? false : Boolean(task);
+  const includeCalendar = Boolean(cal);
   const showTimeFields = includeCalendar && (!isDailyLife || !cal?.isReminder);
 
   const activeWorkType: StudyWorkType = isAssignmentLocked
@@ -134,27 +136,22 @@ export function ConfirmActionModal({
   const activeHeaderLabel = isDailyLife
     ? 'General'
     : autoContext?.matchedSubject
-    ? `${autoContext.matchedSubject.code} · ${formatWorkTypeLabel(activeWorkType)}`
+    ? `${formatSubjectDisplayLabel(autoContext.matchedSubject).primary} · ${formatWorkTypeLabel(activeWorkType)}`
     : formatWorkTypeLabel(activeWorkType);
 
   const handleTitleChange = (nextTitle: string) => {
     if (!cal) return;
     setValidationError(null);
-    const keepExistingSubject = isCategoryControlLocked;
-    const ctx = inferEventContext(
-      `${nextTitle} ${cal.description}`,
-      modules,
-      keepExistingSubject ? cal.subjectId : undefined,
-      categoryLocked || isCategoryControlLocked ? currentLockedCategory : undefined
-    );
-    const nextCategory = isCategoryControlLocked
-      ? currentLockedCategory
-      : categoryLocked
-      ? currentCategory
-      : ctx.category;
-    const isStudy = nextCategory === 'study_uni';
-    const switchingToStudyWithoutSlot =
-      isStudy && currentLockedCategory !== 'study_uni' && !hasExplicitSlot;
+    const isStudy = !isDailyLife;
+    const keepExistingSubject = isCategoryControlLocked || subjectLocked;
+    const ctx = isStudy
+      ? inferEventContext(
+          `${nextTitle} ${cal.description}`,
+          modules,
+          keepExistingSubject ? cal.subjectId : undefined,
+          'study_uni'
+        )
+      : null;
     const nextWorkType: StudyWorkType | undefined = isStudy
       ? isAssignmentLocked
         ? 'assignment'
@@ -162,47 +159,39 @@ export function ConfirmActionModal({
         ? 'study'
         : workTypeLocked
         ? cal.workType ?? 'study'
-        : ctx.workType ?? 'study'
+        : ctx?.workType ?? 'study'
       : undefined;
     const nextSubjectId = isStudy
-      ? ctx.matchedSubject?.id ?? (keepExistingSubject ? cal.subjectId : undefined)
+      ? keepExistingSubject
+        ? cal.subjectId ?? ctx?.matchedSubject?.id
+        : ctx?.matchedSubject?.id
       : undefined;
     const nextColorId =
       isStudy && nextWorkType
         ? resolveStudyBlockColorId(
             nextWorkType,
-            ctx.matchedSubject,
-            ctx.matchedModule
+            ctx?.matchedSubject,
+            ctx?.matchedModule
           )
         : GENERAL_EVENT_COLOR_ID;
 
     setDraft({
       ...draft,
-      includeCalendar: isStudy ? true : draft.includeCalendar,
+      includeCalendar: true,
       includeTask:
-        isStudyTaskLocked || isDailyTaskLocked
-          ? false
-          : isStudy && task
-          ? true
-          : draft.includeTask,
+        isStudyTaskLocked || isDailyTaskLocked ? false : Boolean(task),
       calendarDraft: {
         ...cal,
         title: nextTitle,
-        date: switchingToStudyWithoutSlot && cal.isReminder ? '' : cal.date,
-        startTime: switchingToStudyWithoutSlot ? '' : cal.startTime,
-        endTime: switchingToStudyWithoutSlot ? '' : cal.endTime,
         workType: nextWorkType,
         subjectId: nextSubjectId,
         colorId: nextColorId,
-        isReminder: isStudy ? false : cal.isReminder,
       },
       taskDraft: task
         ? {
             ...task,
             title: nextTitle,
-            dueDate:
-              switchingToStudyWithoutSlot && cal.isReminder ? '' : task.dueDate,
-            category: nextCategory,
+            category: currentLockedCategory,
             workType: nextWorkType,
             subjectId: nextSubjectId,
           }
@@ -212,7 +201,7 @@ export function ConfirmActionModal({
 
   const handleCategoryChange = (nextCategory: ChecklistCategory) => {
     if (isCategoryControlLocked) return;
-    setCategoryLocked(true);
+    setSubjectLocked(false);
     setValidationError(null);
     if (!cal || !task) return;
     const isStudy = nextCategory === 'study_uni';
@@ -238,11 +227,10 @@ export function ConfirmActionModal({
 
     setDraft({
       ...draft,
-      includeCalendar: isStudy ? true : draft.includeCalendar,
-      includeTask: isStudy && task ? true : draft.includeTask,
+      includeCalendar: true,
+      includeTask: Boolean(task),
       calendarDraft: {
         ...cal,
-        date: clearAutoTimingForStudy && cal.isReminder ? '' : cal.date,
         startTime: clearAutoTimingForStudy ? '' : cal.startTime,
         endTime: clearAutoTimingForStudy ? '' : cal.endTime,
         isReminder: isStudy ? false : !hasExplicitSlot,
@@ -252,8 +240,6 @@ export function ConfirmActionModal({
       },
       taskDraft: {
         ...task,
-        dueDate:
-          clearAutoTimingForStudy && cal.isReminder ? '' : task.dueDate,
         category: nextCategory,
         workType: nextWorkType,
         subjectId: isStudy ? ctx.matchedSubject?.id : undefined,
@@ -288,6 +274,73 @@ export function ConfirmActionModal({
     });
   };
 
+  const handleSubjectChange = (nextSubjectIdRaw: string) => {
+    if (!cal || isSymbolLocked) return;
+    setValidationError(null);
+    const explicitId = nextSubjectIdRaw || undefined;
+    setSubjectLocked(Boolean(explicitId));
+    const matched = explicitId
+      ? matchSubjectInModules(`${cal.title} ${cal.description}`, modules, explicitId)
+      : null;
+    const auto = !explicitId
+      ? inferEventContext(`${cal.title} ${cal.description}`, modules, undefined, 'study_uni')
+      : null;
+    const resolvedSubject = matched?.subject ?? auto?.matchedSubject;
+    const resolvedModule = matched?.module ?? auto?.matchedModule;
+    const nextColorId = resolveStudyBlockColorId(
+      activeWorkType,
+      resolvedSubject,
+      resolvedModule
+    );
+    setDraft({
+      ...draft,
+      calendarDraft: {
+        ...cal,
+        subjectId: resolvedSubject?.id,
+        colorId: nextColorId,
+      },
+      taskDraft: task
+        ? {
+            ...task,
+            subjectId: resolvedSubject?.id,
+          }
+        : undefined,
+    });
+  };
+
+  const handleDragOnCalendar = () => {
+    if (!cal || !onPlaceOnCalendar) return;
+    const cleanTitle = cal.title.trim();
+    const placementWorkType: 'study' | 'assignment' | undefined = isDailyLife
+      ? undefined
+      : activeWorkType === 'assignment'
+      ? 'assignment'
+      : 'study';
+    const placement = buildQuickBarSubjectPlacementDraft(cleanTitle, modules, {
+      category: currentLockedCategory,
+      workType: placementWorkType,
+      subjectId: isDailyLife
+        ? undefined
+        : cal.subjectId ?? autoContext?.matchedSubject?.id,
+      linkedTaskId: cal.linkedTaskId,
+      description: cal.description,
+      notes: task?.notes ?? '',
+      dueDate: task?.dueDate ?? cal.date,
+      location: cal.location,
+      includeTask: isStudyTaskLocked || isDailyTaskLocked ? false : includeTask,
+      lockedContext: isAssignmentLocked
+        ? 'assignment'
+        : isExamPrepLocked
+        ? 'exam_prep'
+        : isStudyTaskLocked
+        ? 'study_task'
+        : isDailyTaskLocked
+        ? 'daily_task'
+        : 'general',
+    });
+    onPlaceOnCalendar(placement);
+  };
+
   const handleDateChange = (nextDate: string) => {
     if (!cal) return;
     setValidationError(null);
@@ -309,19 +362,6 @@ export function ConfirmActionModal({
         startTime: wantTime && !cal.startTime ? '09:00' : cal.startTime,
         endTime: wantTime && !cal.endTime ? '10:00' : cal.endTime,
       },
-    });
-  };
-
-  const handleDestinationChange = (mode: 'both' | 'task' | 'calendar') => {
-    setValidationError(null);
-    // Studying & Uni must always be scheduled on the calendar at a specific time
-    if (!isDailyLife && mode === 'task') {
-      return;
-    }
-    setDraft({
-      ...draft,
-      includeCalendar: isDailyLife ? mode === 'both' || mode === 'calendar' : true,
-      includeTask: mode === 'both' || mode === 'task',
     });
   };
 
@@ -419,8 +459,6 @@ export function ConfirmActionModal({
   const submitButtonLabel = (() => {
     if (isSubmitting) return 'Saving...';
     if (!isCombined) return draft.confirmLabel;
-    if (!includeTask && includeCalendar) return 'Save to Calendar';
-    if (includeTask && !includeCalendar) return 'Save to To-Do';
     return 'Save';
   })();
 
@@ -513,46 +551,6 @@ export function ConfirmActionModal({
                 />
               </div>
 
-              {task && isDailyLife && !isCategoryControlLocked && (
-                <div className="space-y-1">
-                  <span className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                    Save as
-                  </span>
-                  <div
-                    role="radiogroup"
-                    aria-label="Entry type"
-                    className="grid grid-cols-3 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
-                  >
-                    {(
-                      [
-                        { id: 'both', label: 'Both' },
-                        { id: 'task', label: 'Task only' },
-                        { id: 'calendar', label: 'Calendar only' },
-                      ] as const
-                    ).map((opt) => {
-                      const selected = destinationMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          data-testid={`destination-mode-${opt.id}`}
-                          onClick={() => handleDestinationChange(opt.id)}
-                          className={`h-9 sm:h-7 px-2 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                            selected
-                              ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
-                              : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               <div
                 className={`grid gap-2.5 ${
                   task && !isCategoryControlLocked ? 'grid-cols-2' : 'grid-cols-1'
@@ -564,7 +562,7 @@ export function ConfirmActionModal({
                       htmlFor="task-draft-category"
                       className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] mb-1"
                     >
-                      {includeTask ? 'List' : 'Category'}
+                      List
                     </label>
                     <select
                       id="task-draft-category"
@@ -585,13 +583,13 @@ export function ConfirmActionModal({
                     htmlFor="cal-draft-date"
                     className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] mb-1"
                   >
-                    {includeCalendar ? 'Date' : 'Due date (optional)'}
+                    Date
                   </label>
                   <input
                     id="cal-draft-date"
                     type="date"
                     required={includeCalendar}
-                    value={includeCalendar ? cal.date : task?.dueDate ?? cal.date}
+                    value={cal.date}
                     onChange={(e) => handleDateChange(e.target.value)}
                     className="w-full h-10 sm:h-8 px-2.5 sm:px-2 text-[16px] sm:text-xs font-mono text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg focus:outline-none focus:border-[#3F5E78]"
                   />
@@ -599,46 +597,82 @@ export function ConfirmActionModal({
               </div>
 
               {includeCalendar && !isDailyLife && !isSymbolLocked && (
-                <div className="space-y-1">
-                  <span className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                    Symbol
-                  </span>
-                  <div
-                    className="grid grid-cols-2 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
-                    role="radiogroup"
-                    aria-label="Study block symbol"
-                  >
-                    {STUDY_SYMBOL_OPTIONS.map((opt) => {
-                      const selected = activeWorkType === opt.value;
-                      const optHex = getSubjectWorkHex(
-                        opt.value,
-                        autoContext?.matchedSubject,
-                        autoContext?.matchedModule
-                      );
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          data-testid={`symbol-option-${opt.value}`}
-                          onClick={() => handleSymbolChange(opt.value)}
-                          className={`h-9 sm:h-7 inline-flex items-center justify-center gap-1.5 px-1.5 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                            selected
-                              ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
-                              : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
-                          }`}
-                        >
-                          <WorkTypeIcon
-                            workType={opt.value}
-                            color={optHex}
-                            className="w-3 h-3 shrink-0"
-                          />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      Symbol
+                    </span>
+                    <div
+                      className="grid grid-cols-2 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
+                      role="radiogroup"
+                      aria-label="Study block symbol"
+                    >
+                      {STUDY_SYMBOL_OPTIONS.map((opt) => {
+                        const selected = activeWorkType === opt.value;
+                        const optHex = getSubjectWorkHex(
+                          opt.value,
+                          autoContext?.matchedSubject,
+                          autoContext?.matchedModule
+                        );
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-testid={`symbol-option-${opt.value}`}
+                            onClick={() => handleSymbolChange(opt.value)}
+                            className={`h-9 sm:h-7 inline-flex items-center justify-center gap-1.5 px-1.5 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                              selected
+                                ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
+                                : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                            }`}
+                          >
+                            <WorkTypeIcon
+                              workType={opt.value}
+                              color={optHex}
+                              className="w-3 h-3 shrink-0"
+                            />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  {moduleSubjects.length > 0 && (
+                    <div>
+                      <label
+                        htmlFor="cal-draft-subject"
+                        className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] mb-1"
+                      >
+                        Subject
+                      </label>
+                      <select
+                        id="cal-draft-subject"
+                        data-testid="modal-subject-select"
+                        value={subjectLocked ? cal.subjectId ?? '' : ''}
+                        onChange={(e) => handleSubjectChange(e.target.value)}
+                        className="w-full h-10 sm:h-8 px-2.5 sm:px-2 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg focus:outline-none focus:border-[#3F5E78]"
+                      >
+                        <option value="">
+                          {autoContext?.matchedSubject && !subjectLocked
+                            ? `Auto · ${formatSubjectDisplayLabel(autoContext.matchedSubject).primary}`
+                            : 'Auto-detect'}
+                        </option>
+                        {moduleSubjects.map((sub) => {
+                          const label = formatSubjectDisplayLabel(sub);
+                          return (
+                            <option key={sub.id} value={sub.id}>
+                              {label.secondary
+                                ? `${label.primary} · ${label.secondary}`
+                                : label.primary}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -683,6 +717,20 @@ export function ConfirmActionModal({
 
               {showTimeFields && (
                 <div className="cadence-panel-in space-y-2.5 pt-1" data-testid="time-block-fields">
+                  {onPlaceOnCalendar &&
+                    !draft.hideDragOption &&
+                    !isMoreOptions &&
+                    !hasExplicitSlot && (
+                    <button
+                      type="button"
+                      data-testid="modal-drag-on-calendar-btn"
+                      onClick={handleDragOnCalendar}
+                      className="w-full h-9 sm:h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-[#3F5E78] dark:text-[#8FB4D4] bg-[#F3F6F9] dark:bg-[#161E29] border border-[#D4DCE4] dark:border-[#2E3A4C] rounded-lg hover:bg-[#E9EFF4] dark:hover:bg-[#1E2938] transition-colors cursor-pointer"
+                    >
+                      <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                      <span>Drag on calendar instead</span>
+                    </button>
+                  )}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label
