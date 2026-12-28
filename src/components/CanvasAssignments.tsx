@@ -25,7 +25,12 @@ import {
   matchSubjectInModules,
   resolveAssignmentCompletion,
   sortExamsByDate,
+  splitExamDisplayTitle,
 } from '../utils/schedule';
+
+function normalizeExamMetaKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 interface CanvasAssignmentsProps {
   assignments: CanvasAssignmentItem[];
@@ -1390,6 +1395,28 @@ export function CanvasAssignments({
                   );
                 }
 
+                const examDisplay = splitExamDisplayTitle(
+                  exam.title,
+                  matched?.subject ?? null
+                );
+                const codeLabel = (matched ? matched.subject.code : exam.courseCode).trim();
+                const primaryKey = normalizeExamMetaKey(examDisplay.primaryTitle);
+                const codeKey = normalizeExamMetaKey(codeLabel);
+                const showCodeLabel =
+                  Boolean(codeLabel) &&
+                  codeKey !== 'exam' &&
+                  codeKey !== primaryKey;
+                const groupLabel = examDisplay.groupTitle?.trim() || '';
+                const groupKey = normalizeExamMetaKey(groupLabel);
+                const showGroupLabel =
+                  Boolean(groupLabel) &&
+                  groupKey !== primaryKey &&
+                  (!showCodeLabel || groupKey !== codeKey);
+                const metaLeadSegments = [
+                  showCodeLabel ? codeLabel : null,
+                  showGroupLabel ? groupLabel : null,
+                ].filter((s): s is string => Boolean(s));
+
                 return (
                   <li
                     key={exam.id}
@@ -1409,7 +1436,7 @@ export function CanvasAssignments({
                                 : 'text-[#18181B] dark:text-[#F4F4F5]'
                             }`}
                           >
-                            {exam.title}
+                            {examDisplay.primaryTitle}
                           </h3>
                           {passed ? (
                             <span
@@ -1440,16 +1467,25 @@ export function CanvasAssignments({
                             style={{ backgroundColor: swatchHex }}
                             className={`w-2 h-2 rounded-[2px] shrink-0 ${passed ? 'opacity-45' : ''}`}
                           />
-                          <span
-                            className={`font-medium ${
-                              passed
-                                ? 'text-[#52525B] dark:text-[#A1A1AA]'
-                                : 'text-[#3F3F46] dark:text-[#D4D4D8]'
-                            }`}
-                          >
-                            {matched ? matched.subject.code : exam.courseCode}
-                          </span>
-                          <span aria-hidden="true">·</span>
+                          {metaLeadSegments.map((seg, segIdx) => (
+                            <span key={`${seg}-${segIdx}`} className="inline-flex items-center gap-x-1.5">
+                              {segIdx > 0 && <span aria-hidden="true">·</span>}
+                              <span
+                                className={`${
+                                  segIdx === 0 && showCodeLabel ? 'font-medium ' : ''
+                                }${
+                                  passed
+                                    ? 'text-[#52525B] dark:text-[#A1A1AA]'
+                                    : segIdx === 0
+                                    ? 'text-[#3F3F46] dark:text-[#D4D4D8]'
+                                    : 'text-[#52525B] dark:text-[#A1A1AA]'
+                                }`}
+                              >
+                                {seg}
+                              </span>
+                            </span>
+                          ))}
+                          {metaLeadSegments.length > 0 && <span aria-hidden="true">·</span>}
                           <span className={`tabular-nums ${passed ? 'line-through decoration-[#71717A]/60 dark:decoration-[#9CA3AF]/60' : ''}`}>
                             {formatExamDateTime(exam.dateTime)}
                           </span>
@@ -1470,8 +1506,8 @@ export function CanvasAssignments({
                             type="button"
                             data-testid={`upcoming-schedule-exam-${exam.id}`}
                             onClick={() => onScheduleExamPrepBlock(exam)}
-                            aria-label={`Schedule study session for "${exam.title}"`}
-                            title={`Study for ${exam.title}`}
+                            aria-label={`Schedule study session for "${examDisplay.primaryTitle}"`}
+                            title={`Study for ${examDisplay.primaryTitle}`}
                             className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-80 sm:opacity-75 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
                           >
                             <CalendarPlus className="w-3.5 h-3.5" />
@@ -1482,7 +1518,7 @@ export function CanvasAssignments({
                             type="button"
                             data-testid={`edit-exam-${exam.id}`}
                             onClick={() => startEditingExam(exam)}
-                            aria-label={`Edit exam "${exam.title}"`}
+                            aria-label={`Edit exam "${examDisplay.primaryTitle}"`}
                             title="Edit exam"
                             className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-75 sm:opacity-65 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
                           >
@@ -1497,7 +1533,7 @@ export function CanvasAssignments({
                               if (editingExamId === exam.id) setEditingExamId(null);
                               onDeleteExam(exam.id);
                             }}
-                            aria-label={`Delete exam "${exam.title}"`}
+                            aria-label={`Delete exam "${examDisplay.primaryTitle}"`}
                             title="Delete exam"
                             className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#B4B4BE] opacity-75 sm:opacity-65 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-opacity cursor-pointer"
                           >

@@ -2373,6 +2373,7 @@ export default function App() {
                   <DualChecklists
                     tasks={tasks}
                     modules={modules}
+                    exams={displayExams}
                     historyCount={taskHistory.length}
                     isLoading={isLoadingTasks}
                     onAddTask={handleOpenAddTask}

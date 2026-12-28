@@ -36,7 +36,7 @@ Rules (adapt strictly to the pasted text):
 - Use ONLY facts from my pasted module manual. Never invent missing names, codes, or credits.
 - Never collapse a module into a single subject named "Module X" when individual subjects are listed inside it. Extract every subject inside the module as its own entry in "subjects".
 - Set "targetEcs" to the module's stated total ECs/credits (or the sum of its subjects if the total is not stated, or 0 if no credit system is used).
-- Linked subjects rule: if 2 or more subjects with separate ECs/credits are linked (e.g., passing requires all of them, failing one fails the other, or they combine into one EC unit), give those linked subjects the exact same short lowercase "linkGroup" slug (for example "group-a", "group-b"). Use "" for standalone subjects.
+- Linked subjects rule: if 2 or more subjects with separate ECs/credits are linked under a shared unit or grouping (e.g., passing requires all of them, failing one fails the other, or they combine into one EC unit), give those linked subjects the exact same grouping title from the manual in "linkGroup" (for example "Core Systems Unit", "Foundations Track"; use a short label like "Group A" only if the manual does not name the grouping). Use "" for standalone subjects.
 - Keep exams, midterms, finals, resits, retakes, makeups, and herkansing out of "subjects" (do NOT list them as subjects).
 
 PASTE MY MODULE MANUAL BELOW:`;
@@ -52,13 +52,13 @@ export const BLANK_MODULE_TEMPLATE = JSON.stringify(
             code: 'SUB1',
             name: 'Subject Name',
             ecs: 3,
-            linkGroup: 'group-a',
+            linkGroup: 'Core Unit Title',
           },
           {
             code: 'SUB2',
             name: 'Linked Subject Name',
             ecs: 2,
-            linkGroup: 'group-a',
+            linkGroup: 'Core Unit Title',
           },
           {
             code: 'SUB3',
@@ -243,6 +243,9 @@ export function parseManualCanvasJson(rawInput: string): ManualCanvasImportPaylo
         ecs?: number;
         colorId?: string;
         linkGroup?: string;
+        linkGroupTitle?: string;
+        groupName?: string;
+        unitName?: string;
       }>;
     }>
   );

@@ -3273,3 +3273,211 @@ test('isCalendarEventCompleted detects checked-off linked, study, history, daily
   );
 });
 
+test('splitExamDisplayTitle puts specific exam first and keeps grouping as subtitle without inverting modifiers', async () => {
+  const { buildUpcomingExamScheduleDraft, splitExamDisplayTitle } = await import('./schedule');
+
+  const subjects = [
+    {
+      id: 'sub-sel',
+      code: 'SMART ENVIRONMENTS LECTURES',
+      name: 'Smart Environments Lectures',
+      ecs: 1.5,
+      colorId: '9',
+      linkGroup: 'group-a',
+    },
+    {
+      id: 'sub-sc',
+      code: 'S&C',
+      name: 'Sounds & Circuits',
+      ecs: 1.5,
+      colorId: '3',
+      linkGroup: 'group-b',
+    },
+    {
+      id: 'sub-ppc',
+      code: 'P&PC',
+      name: 'Programming & Physical Computing',
+      ecs: 2.5,
+      colorId: '2',
+      linkGroup: 'group-a',
+    },
+    {
+      id: 'sub-math2',
+      code: 'MATH2',
+      name: 'Mathematics 2',
+      ecs: 2.5,
+      colorId: '5',
+      linkGroup: 'group-b',
+    },
+  ];
+
+  assert.deepEqual(
+    splitExamDisplayTitle(
+      'Smart Environments Core, Smart Environments Lectures',
+      subjects[0]
+    ),
+    {
+      primaryTitle: 'Smart Environments Lectures',
+      groupTitle: 'Smart Environments Core',
+    }
+  );
+  assert.deepEqual(
+    splitExamDisplayTitle(
+      'Introduction to Engineering, Sounds & Circuits',
+      subjects[1]
+    ),
+    {
+      primaryTitle: 'Sounds & Circuits',
+      groupTitle: 'Introduction to Engineering',
+    }
+  );
+  assert.deepEqual(
+    splitExamDisplayTitle(
+      'Smart Environments Core, Programming & Physical Computing',
+      subjects[2]
+    ),
+    {
+      primaryTitle: 'Programming & Physical Computing',
+      groupTitle: 'Smart Environments Core',
+    }
+  );
+  assert.deepEqual(
+    splitExamDisplayTitle('Introduction to Engineering, Maths 2', subjects[3]),
+    {
+      primaryTitle: 'Maths 2',
+      groupTitle: 'Introduction to Engineering',
+    }
+  );
+
+  // Generic modifiers or subtopics after comma do NOT invert
+  assert.deepEqual(splitExamDisplayTitle('Algorithms, Part 1', null), {
+    primaryTitle: 'Algorithms, Part 1',
+  });
+  assert.deepEqual(splitExamDisplayTitle('Linear Algebra, Retake', null), {
+    primaryTitle: 'Linear Algebra, Retake',
+  });
+  assert.deepEqual(
+    splitExamDisplayTitle('Linear Algebra, Eigenvalues', {
+      code: 'LA',
+      name: 'Linear Algebra',
+    }),
+    { primaryTitle: 'Linear Algebra, Eigenvalues' }
+  );
+
+  // Exam study prep draft uses the readable primary exam name
+  const draft = buildUpcomingExamScheduleDraft(
+    {
+      id: 'ex-sc',
+      subjectId: 'sub-sc',
+      courseCode: 'S&C',
+      courseName: 'Sounds & Circuits',
+      title: 'Introduction to Engineering, Sounds & Circuits',
+      dateTime: '2027-01-08T08:45:00',
+      location: 'Hall: TL 3330',
+      isRetake: false,
+      source: 'calendar',
+    },
+    [
+      {
+        id: 'mod-2',
+        name: 'Module 2: Smart Environments',
+        targetEcs: 15,
+        colorId: '9',
+        subjects,
+      },
+    ]
+  );
+  assert.equal(draft.title, 'Study for Sounds & Circuits');
+});
+
+test('resolveSubjectClusterTitle resolves explicit grouping names, infers from matching exams for legacy slugs, and falls back to Linked', async () => {
+  const { groupModuleSubjects, normalizeParsedAcademicModules, resolveSubjectClusterTitle } =
+    await import('./schedule');
+
+  // Legacy generic slugs ('group-a', 'group-b') infer real names from exams
+  const legacySubjects = [
+    {
+      id: 'sub-sel',
+      code: 'SMART ENVIRONMENTS LECTURES',
+      name: 'Smart Environments Lectures',
+      ecs: 1.5,
+      colorId: '9',
+      linkGroup: 'group-a',
+    },
+    {
+      id: 'sub-sep',
+      code: 'SMART ENVIRONMENTS PROJECT',
+      name: 'Smart Environments Project',
+      ecs: 3,
+      colorId: '6',
+      linkGroup: 'group-a',
+    },
+    {
+      id: 'sub-ppc',
+      code: 'P&PC',
+      name: 'Programming & Physical Computing',
+      ecs: 2.5,
+      colorId: '2',
+      linkGroup: 'group-a',
+    },
+    {
+      id: 'sub-sc',
+      code: 'S&C',
+      name: 'Sounds & Circuits',
+      ecs: 1.5,
+      colorId: '3',
+      linkGroup: 'group-b',
+    },
+    {
+      id: 'sub-math2',
+      code: 'MATH2',
+      name: 'Mathematics 2',
+      ecs: 2.5,
+      colorId: '5',
+      linkGroup: 'group-b',
+    },
+  ];
+  const exams = [
+    {
+      id: 'ex-1',
+      subjectId: 'sub-sel',
+      courseCode: 'SMART ENVIRONMENTS LECTURES',
+      courseName: 'Smart Environments Lectures',
+      title: 'Smart Environments Core, Smart Environments Lectures',
+      dateTime: '2027-01-06T08:45:00',
+      isRetake: false,
+      source: 'calendar' as const,
+    },
+    {
+      id: 'ex-2',
+      subjectId: 'sub-sc',
+      courseCode: 'S&C',
+      courseName: 'Sounds & Circuits',
+      title: 'Introduction to Engineering, Sounds & Circuits',
+      dateTime: '2027-01-08T08:45:00',
+      isRetake: false,
+      source: 'calendar' as const,
+    },
+  ];
+
+  const clusters = groupModuleSubjects(legacySubjects);
+  assert.equal(resolveSubjectClusterTitle(clusters[0], exams), 'Smart Environments Core');
+  assert.equal(resolveSubjectClusterTitle(clusters[1], exams), 'Introduction to Engineering');
+  assert.equal(resolveSubjectClusterTitle(clusters[0], []), 'Linked');
+
+  // Explicit named linkGroup from JSON import is preserved directly
+  const imported = normalizeParsedAcademicModules([
+    {
+      name: 'Module 2: Smart Environments',
+      targetEcs: 15,
+      subjects: [
+        { code: 'P&PC', name: 'Programming & Physical Computing', ecs: 2.5, linkGroup: 'Smart Environments Core' },
+        { code: 'SEP', name: 'Smart Environments Project', ecs: 3, linkGroup: 'Smart Environments Core' },
+      ],
+    },
+  ]);
+  const importedClusters = groupModuleSubjects(imported[0].subjects);
+  assert.equal(resolveSubjectClusterTitle(importedClusters[0], []), 'Smart Environments Core');
+});
+
+

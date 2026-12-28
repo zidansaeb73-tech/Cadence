@@ -46,6 +46,7 @@ import {
   matchSubjectInModules,
   parseLocalDateKey,
   resolveDraftClassification,
+  splitExamDisplayTitle,
   stripAcademicTitlePrefix,
   stripAutoModuleSummary,
   stripTimetableBookingIdLines,
@@ -685,15 +686,19 @@ function resolveEventDisplay(
     ''
   ).trim();
 
-  const displayTitle =
-    isTimetable && symbolKind === 'exam'
-      ? baseTitle
-      : stripAcademicTitlePrefix(
-          baseTitle,
-          matched?.subject ??
-            (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
-          { stripSubject: true }
-        );
+  const examSplit =
+    symbolKind === 'exam'
+      ? splitExamDisplayTitle(baseTitle, matched?.subject ?? null)
+      : null;
+
+  const displayTitle = examSplit
+    ? examSplit.primaryTitle
+    : stripAcademicTitlePrefix(
+        baseTitle,
+        matched?.subject ??
+          (subjectLabel ? { name: subjectLabel, code: subjectLabel } : null),
+        { stripSubject: true }
+      );
 
   const kindLabel =
     symbolKind === 'submission'
@@ -704,7 +709,19 @@ function resolveEventDisplay(
       ? timetableActivity?.rawActivity || 'Exam'
       : timetableActivity?.rawActivity || 'Study session';
 
-  const metaLabel = subjectLabel ? `${subjectLabel} · ${kindLabel}` : kindLabel;
+  const dedupedSubjectLabel =
+    subjectLabel && subjectLabel.toLowerCase() === displayTitle.toLowerCase()
+      ? ''
+      : subjectLabel;
+  const groupPart =
+    examSplit?.groupTitle &&
+    examSplit.groupTitle.toLowerCase() !== dedupedSubjectLabel.toLowerCase() &&
+    examSplit.groupTitle.toLowerCase() !== displayTitle.toLowerCase()
+      ? examSplit.groupTitle
+      : '';
+  const metaLabel =
+    [dedupedSubjectLabel, groupPart, kindLabel].filter(Boolean).join(' · ') ||
+    kindLabel;
 
   return { symbolKind, displayTitle, metaLabel, cleanDescription };
 }

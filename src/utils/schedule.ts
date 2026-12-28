@@ -1118,6 +1118,9 @@ export function normalizeParsedAcademicModules(
       ecs?: number;
       colorId?: string;
       linkGroup?: string;
+      linkGroupTitle?: string;
+      groupName?: string;
+      unitName?: string;
     }>;
   }>
 ): AcademicModule[] {
@@ -1156,12 +1159,18 @@ export function normalizeParsedAcademicModules(
                 : validColorIds.has(fallbackSubColor)
                 ? fallbackSubColor
                 : modColor;
+            const groupCandidates = [
+              sub.linkGroupTitle,
+              sub.groupName,
+              sub.unitName,
+              sub.linkGroup,
+            ]
+              .filter((val): val is string => typeof val === 'string')
+              .map((val) => val.trim())
+              .filter((val) => val.length > 0 && val.toLowerCase() !== 'null');
             const rawLinkGroup =
-              typeof sub.linkGroup === 'string' &&
-              sub.linkGroup.trim() &&
-              sub.linkGroup.trim().toLowerCase() !== 'null'
-                ? sub.linkGroup.trim()
-                : undefined;
+              groupCandidates.find((val) => !isGenericLinkGroupSlug(val)) ??
+              groupCandidates[0];
             return {
               id: `sub-${stamp}-${mIdx}-${sIdx}`,
               code,
@@ -1274,6 +1283,188 @@ export function groupModuleSubjects(subjects: AcademicSubject[]): SubjectLinkClu
   }
 
   return clusters;
+}
+
+const GENERIC_LINK_GROUP_RE =
+  /^(?:linked|group|cluster|unit|track|part)(?:[-_ ]*(?:[a-z0-9]{1,2}))?$/i;
+const GENERIC_LINK_GROUP_NUM_RE = /^(?:group|linked|cluster)[-_ ]+[0-9]+$/i;
+const LINK_TITLE_MINOR_WORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'at',
+  'by',
+  'for',
+  'in',
+  'of',
+  'on',
+  'or',
+  'the',
+  'to',
+  'with',
+]);
+
+export function isGenericLinkGroupSlug(raw?: string | null): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return true;
+  return GENERIC_LINK_GROUP_RE.test(trimmed) || GENERIC_LINK_GROUP_NUM_RE.test(trimmed);
+}
+
+function formatLinkGroupTitle(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Linked';
+  if (!trimmed.includes(' ') && /[-_]/.test(trimmed) && trimmed === trimmed.toLowerCase()) {
+    const words = trimmed.split(/[-_]+/).filter(Boolean);
+    if (words.length > 0) {
+      return words
+        .map((w, idx) =>
+          idx > 0 && LINK_TITLE_MINOR_WORDS.has(w)
+            ? w
+            : w.charAt(0).toUpperCase() + w.slice(1)
+        )
+        .join(' ');
+    }
+  }
+  return trimmed;
+}
+
+const GENERIC_EXAM_MODIFIER_RE =
+  /^(?:(?:part|section|group|block|session|slot|room|hall|retake|resit|re-?sit|make-?up|herkansing|herexamen|written|oral|practical|lab|chromebook|online|digital|paper|exam|test|quiz|tentamen|midterm|final)(?:\s+(?:[0-9]+|[ivx]+|[a-z]))?|(?:written|oral|online|digital|chromebook|retake|resit|make-?up)\s+(?:exam|test|tentamen|herkansing|assessment)|(?:exam|test|tentamen)\s+(?:part|retake|resit|[0-9]+))$/i;
+
+function tokenizeForExamMatch(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 || /^[0-9]+$/.test(tok))
+    .map((tok) => (tok.startsWith('math') ? 'math' : tok));
+}
+
+function scoreSubjectMatchAgainstSegment(
+  segment: string,
+  subject?: Pick<AcademicSubject, 'code' | 'name'> | null
+): number {
+  if (!subject) return 0;
+  const segKey = normalizeKey(segment);
+  const nameKey = normalizeKey(subject.name);
+  const codeKey = normalizeKey(subject.code);
+  if (!segKey) return 0;
+  if (nameKey && segKey === nameKey) return 100;
+  if (codeKey && segKey === codeKey) return 90;
+  if (nameKey && (segKey.includes(nameKey) || nameKey.includes(segKey))) return 70;
+  if (codeKey && codeKey.length >= 2 && segKey.includes(codeKey)) return 55;
+
+  const segTokens = new Set(tokenizeForExamMatch(segment));
+  const subTokens = tokenizeForExamMatch(`${subject.name} ${subject.code}`);
+  let overlap = 0;
+  for (const tok of subTokens) {
+    if (segTokens.has(tok)) overlap += 1;
+  }
+  return overlap * 15;
+}
+
+/**
+ * Separates compound TimeEdit / calendar exam titles of the form
+ * "<Grouping/Track>, <Specific Exam>" so the specific exam is shown first
+ * instead of getting cropped behind the track/grouping prefix.
+ */
+export function splitExamDisplayTitle(
+  title: string,
+  matchedSubject?: Pick<AcademicSubject, 'code' | 'name'> | null
+): { primaryTitle: string; groupTitle?: string } {
+  const clean = title.trim();
+  if (!clean) return { primaryTitle: '' };
+
+  const commaIdx = clean.indexOf(',');
+  if (commaIdx <= 0) return { primaryTitle: clean };
+
+  const left = clean.slice(0, commaIdx).trim();
+  const right = clean.slice(commaIdx + 1).trim();
+  if (left.length < 3 || right.length < 3) return { primaryTitle: clean };
+  if (normalizeKey(left) === normalizeKey(right)) return { primaryTitle: clean };
+  if (GENERIC_EXAM_MODIFIER_RE.test(right)) return { primaryTitle: clean };
+
+  if (matchedSubject) {
+    const leftScore = scoreSubjectMatchAgainstSegment(left, matchedSubject);
+    const rightScore = scoreSubjectMatchAgainstSegment(right, matchedSubject);
+    if (leftScore > rightScore) {
+      return { primaryTitle: clean };
+    }
+  }
+
+  return {
+    primaryTitle: right,
+    groupTitle: left,
+  };
+}
+
+/**
+ * Resolves the human-readable heading for a linked subject cluster:
+ * uses an explicit non-generic `linkGroup` title when present, otherwise
+ * infers the grouping title from matched exam titles, falling back to "Linked".
+ */
+export function resolveSubjectClusterTitle(
+  cluster: SubjectLinkCluster,
+  exams: ExamItem[] = []
+): string {
+  if (cluster.linkGroup && !isGenericLinkGroupSlug(cluster.linkGroup)) {
+    return formatLinkGroupTitle(cluster.linkGroup);
+  }
+
+  if (exams.length > 0 && cluster.subjects.length > 0) {
+    const clusterSubjectIds = new Set(cluster.subjects.map((s) => s.id));
+    const virtualModules: AcademicModule[] = [
+      {
+        id: '__cluster__',
+        name: '',
+        targetEcs: cluster.combinedEcs,
+        colorId: cluster.subjects[0].colorId || '1',
+        subjects: cluster.subjects,
+      },
+    ];
+    const groupCounts = new Map<string, { label: string; count: number }>();
+
+    for (const exam of exams) {
+      let matchedSub: AcademicSubject | null = null;
+      if (exam.subjectId) {
+        if (clusterSubjectIds.has(exam.subjectId)) {
+          matchedSub =
+            cluster.subjects.find((s) => s.id === exam.subjectId) ?? null;
+        }
+      } else {
+        matchedSub =
+          matchSubjectInModules(
+            `${exam.courseCode} ${exam.courseName} ${exam.title}`,
+            virtualModules
+          )?.subject ?? null;
+      }
+      if (!matchedSub) continue;
+
+      const { groupTitle } = splitExamDisplayTitle(exam.title, matchedSub);
+      if (!groupTitle || isGenericLinkGroupSlug(groupTitle)) continue;
+
+      const norm = normalizeKey(groupTitle);
+      if (!norm) continue;
+      const existing = groupCounts.get(norm);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        groupCounts.set(norm, { label: groupTitle, count: 1 });
+      }
+    }
+
+    let bestLabel: string | null = null;
+    let bestCount = 0;
+    for (const entry of groupCounts.values()) {
+      if (entry.count > bestCount) {
+        bestCount = entry.count;
+        bestLabel = entry.label;
+      }
+    }
+    if (bestLabel) return bestLabel;
+  }
+
+  return 'Linked';
 }
 
 function normalizeKey(text: string): string {
@@ -3549,7 +3740,11 @@ export function buildUpcomingExamScheduleDraft(
     matched?.subject,
     matched?.module
   );
-  const rawExamTitle = exam.title.trim() || exam.courseCode;
+  const splitTitle = splitExamDisplayTitle(
+    exam.title,
+    matched?.subject ?? null
+  );
+  const rawExamTitle = splitTitle.primaryTitle || exam.title.trim() || exam.courseCode;
   const studyTitle = /^study\s+for\s+/i.test(rawExamTitle)
     ? rawExamTitle
     : `Study for ${rawExamTitle}`;

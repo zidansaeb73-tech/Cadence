@@ -9,6 +9,7 @@ import {
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type {
   AcademicModule,
+  ExamItem,
   TodoTaskItem,
 } from '../types';
 import {
@@ -20,12 +21,14 @@ import {
   groupModuleSubjects,
   isTaskVisibleInActiveList,
   matchSubjectInModules,
+  resolveSubjectClusterTitle,
   stripAcademicTitlePrefix,
 } from '../utils/schedule';
 
 interface DualChecklistsProps {
   tasks: TodoTaskItem[];
   modules: AcademicModule[];
+  exams?: ExamItem[];
   historyCount: number;
   isLoading: boolean;
   onAddTask: () => void;
@@ -134,12 +137,14 @@ function ModuleStudyTaskRow({
 
 function ModulesSummary({
   modules,
+  exams = [],
   studyTasks,
   onToggleTask,
   onDeleteTask,
   onOpenCanvasImport,
 }: {
   modules: AcademicModule[];
+  exams?: ExamItem[];
   studyTasks: TodoTaskItem[];
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
@@ -228,28 +233,32 @@ function ModulesSummary({
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {groupModuleSubjects(mod.subjects).map((cluster) => (
-                      <div
-                        key={cluster.id}
-                        data-testid={
-                          cluster.isLinked ? `linked-cluster-${cluster.id}` : undefined
-                        }
-                        className={
-                          cluster.isLinked
-                            ? 'rounded-lg border border-[#E5E5E3] dark:border-[#262B38] bg-[#F8F8F7] dark:bg-[#171B24] px-2.5 py-2 space-y-1'
-                            : 'px-2.5 space-y-1'
-                        }
-                      >
-                        {cluster.isLinked && (
-                          <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#EAEAE8] dark:border-[#232734] text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                            <span>Linked</span>
-                            {cluster.combinedEcs > 0 && (
-                              <span className="tabular-nums font-semibold text-[#52525B] dark:text-[#CBD5E1]">
-                                {cluster.combinedEcs} EC
+                    {groupModuleSubjects(mod.subjects).map((cluster) => {
+                      const clusterTitle = resolveSubjectClusterTitle(cluster, exams);
+                      return (
+                        <div
+                          key={cluster.id}
+                          data-testid={
+                            cluster.isLinked ? `linked-cluster-${cluster.id}` : undefined
+                          }
+                          className={
+                            cluster.isLinked
+                              ? 'rounded-lg border border-[#E5E5E3] dark:border-[#262B38] bg-[#F8F8F7] dark:bg-[#171B24] px-2.5 py-2 space-y-1'
+                              : 'px-2.5 space-y-1'
+                          }
+                        >
+                          {cluster.isLinked && (
+                            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#EAEAE8] dark:border-[#232734] text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                              <span className="truncate text-[#3F3F46] dark:text-[#CBD5E1]">
+                                {clusterTitle}
                               </span>
-                            )}
-                          </div>
-                        )}
+                              {cluster.combinedEcs > 0 && (
+                                <span className="tabular-nums font-semibold text-[#52525B] dark:text-[#CBD5E1] shrink-0">
+                                  {cluster.combinedEcs} EC
+                                </span>
+                              )}
+                            </div>
+                          )}
                         {cluster.subjects.map((sub, idx) => {
                           const subTasks = tasksBySubjectId.get(sub.id) ?? [];
                           const subHex = getGoogleColorHex(sub.colorId);
@@ -343,7 +352,8 @@ function ModulesSummary({
                           );
                         })}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -358,6 +368,7 @@ function ModulesSummary({
 export function DualChecklists({
   tasks,
   modules,
+  exams = [],
   historyCount,
   isLoading,
   onAddTask,
@@ -639,6 +650,7 @@ export function DualChecklists({
       {viewMode === 'modules' ? (
         <ModulesSummary
           modules={modules}
+          exams={exams}
           studyTasks={visibleStudy}
           onToggleTask={handleToggleWithFeedback}
           onDeleteTask={onDeleteTask}
