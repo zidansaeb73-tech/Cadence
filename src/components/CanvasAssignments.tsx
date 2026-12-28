@@ -20,6 +20,7 @@ import {
   formatExamDaysLeft,
   formatSubjectDisplayLabel,
   getSubjectWorkHex,
+  getGoogleColorHex,
   isAssignmentVisibleInUpcoming,
   isExamPassed,
   matchSubjectInModules,
@@ -1266,10 +1267,8 @@ export function CanvasAssignments({
                   modules,
                   exam.subjectId
                 );
-                const swatchHex = getSubjectWorkHex(
-                  'test',
-                  matched?.subject,
-                  matched?.module
+                const swatchHex = getGoogleColorHex(
+                  matched?.subject?.colorId ?? matched?.module?.colorId ?? '9'
                 );
                 const isEditing = !readOnly && editingExamId === exam.id;
 
