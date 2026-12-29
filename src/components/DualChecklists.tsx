@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
-  CalendarPlus,
+  CalendarClock,
   Check,
   History,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type {
@@ -19,9 +20,11 @@ import {
   getModuleConnectedEcs,
   getSubjectWorkHex,
   groupModuleSubjects,
+  isTaskOverdue,
   isTaskVisibleInActiveList,
   matchSubjectInModules,
   resolveSubjectClusterTitle,
+  shiftDateKey,
   stripAcademicTitlePrefix,
 } from '../utils/schedule';
 
@@ -31,15 +34,75 @@ interface DualChecklistsProps {
   exams?: ExamItem[];
   historyCount: number;
   isLoading: boolean;
+  todayKey?: string;
   onAddTask: () => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
-  onScheduleStudyBlock: (task: TodoTaskItem) => void;
+  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
   onOpenHistory: () => void;
   onOpenCanvasImport?: () => void;
 }
 
 type StudyViewMode = 'tasks' | 'modules';
+
+function InlineRescheduleStrip({
+  task,
+  todayKey,
+  onSelectDate,
+  onClose,
+}: {
+  task: TodoTaskItem;
+  todayKey: string;
+  onSelectDate: (dateKey: string) => void;
+  onClose: () => void;
+}) {
+  const tomorrowKey = shiftDateKey(todayKey, 1);
+  return (
+    <div
+      data-testid={`reschedule-popover-${task.id}`}
+      className="mt-1.5 ml-6 flex items-center gap-1.5 flex-wrap"
+    >
+      <button
+        type="button"
+        onClick={() => onSelectDate(todayKey)}
+        data-testid={`reschedule-today-${task.id}`}
+        className="h-6 px-2 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-[#FAFAFA] dark:bg-[#191D26] text-[11px] font-medium text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EFEFED] dark:hover:bg-[#232836] transition-colors cursor-pointer"
+      >
+        Today
+      </button>
+      <button
+        type="button"
+        onClick={() => onSelectDate(tomorrowKey)}
+        data-testid={`reschedule-tomorrow-${task.id}`}
+        className="h-6 px-2 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-[#FAFAFA] dark:bg-[#191D26] text-[11px] font-medium text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EFEFED] dark:hover:bg-[#232836] transition-colors cursor-pointer"
+      >
+        Tomorrow
+      </button>
+      <input
+        type="date"
+        aria-label={`Reschedule "${task.title}" to date`}
+        data-testid={`reschedule-date-${task.id}`}
+        defaultValue={tomorrowKey}
+        min={todayKey}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+            onSelectDate(val);
+          }
+        }}
+        className="h-6 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#0E1117] px-1.5 text-[11px] text-[#52525B] dark:text-[#CBD5E1] focus:outline-none focus:border-[#3F5E78] cursor-pointer"
+      />
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Cancel reschedule"
+        className="h-6 w-6 inline-flex items-center justify-center rounded text-[#71717A] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] cursor-pointer"
+      >
+        <X className="w-3 h-3" />
+      </button>
+    </div>
+  );
+}
 
 function ModuleStudyTaskRow({
   task,
@@ -47,6 +110,10 @@ function ModuleStudyTaskRow({
   displayTitle,
   iconWorkType,
   showActions = true,
+  todayKey,
+  isRescheduling = false,
+  onToggleReschedule,
+  onRescheduleTask,
   onToggleTask,
   onDeleteTask,
 }: {
@@ -55,82 +122,118 @@ function ModuleStudyTaskRow({
   displayTitle: string;
   iconWorkType: 'assignment' | 'study';
   showActions?: boolean;
+  todayKey?: string;
+  isRescheduling?: boolean;
+  onToggleReschedule?: () => void;
+  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
 }) {
   const dueLabel = formatShortDueDate(task.due);
+  const overdue = Boolean(todayKey && isTaskOverdue(task, todayKey));
   return (
     <li
-      className={`group flex items-center justify-between gap-2 py-1.5 rounded-md transition-opacity duration-200 ${
+      className={`group py-1.5 rounded-md transition-opacity duration-200 ${
         task.completed ? 'opacity-65' : 'opacity-100'
       }`}
     >
-      <div className="flex items-center gap-2 min-w-0 flex-1">
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={task.completed}
-          onClick={() => onToggleTask(task)}
-          aria-label={`Mark "${displayTitle}" ${
-            task.completed ? 'incomplete' : 'complete'
-          }`}
-          style={
-            task.completed
-              ? { backgroundColor: studyHex, borderColor: studyHex }
-              : { borderColor: studyHex }
-          }
-          className={`inline-flex items-center justify-center w-4 h-4 rounded-full border-[1.5px] shrink-0 transition-all duration-150 active:scale-90 cursor-pointer ${
-            task.completed ? 'text-white' : 'bg-white dark:bg-[#191D26] hover:scale-105'
-          }`}
-        >
-          <Check
-            aria-hidden="true"
-            strokeWidth={3}
-            className={`w-2.5 h-2.5 transition-opacity duration-150 ${
-              task.completed ? 'text-white opacity-100 cadence-check-pop' : 'opacity-0'
-            }`}
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleTask(task)}
-          className="min-w-0 flex-1 flex items-center gap-1.5 text-left cursor-pointer"
-        >
-          <WorkTypeIcon
-            workType={iconWorkType}
-            color={studyHex}
-            className="w-3 h-3 shrink-0"
-          />
-          <span
-            className={`block text-xs truncate transition-colors ${
-              task.completed
-                ? 'line-through text-[#71717A] dark:text-[#9CA3AF]'
-                : 'text-[#27272A] dark:text-[#E4E4E7]'
-            }`}
-          >
-            {displayTitle}
-          </span>
-        </button>
-      </div>
-
-      <div className="flex items-center gap-1 shrink-0">
-        {dueLabel && (
-          <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] tabular-nums">
-            {dueLabel}
-          </span>
-        )}
-        {showActions && (
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => onDeleteTask(task)}
-            aria-label={`Delete task "${displayTitle}"`}
-            className="h-6 w-6 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] transition-opacity cursor-pointer"
+            role="checkbox"
+            aria-checked={task.completed}
+            onClick={() => onToggleTask(task)}
+            aria-label={`Mark "${displayTitle}" ${
+              task.completed ? 'incomplete' : 'complete'
+            }`}
+            style={
+              task.completed
+                ? { backgroundColor: studyHex, borderColor: studyHex }
+                : { borderColor: studyHex }
+            }
+            className={`inline-flex items-center justify-center w-4 h-4 rounded-full border-[1.5px] shrink-0 transition-all duration-150 active:scale-90 cursor-pointer ${
+              task.completed ? 'text-white' : 'bg-white dark:bg-[#191D26] hover:scale-105'
+            }`}
           >
-            <Trash2 className="w-3 h-3" />
+            <Check
+              aria-hidden="true"
+              strokeWidth={3}
+              className={`w-2.5 h-2.5 transition-opacity duration-150 ${
+                task.completed ? 'text-white opacity-100 cadence-check-pop' : 'opacity-0'
+              }`}
+            />
           </button>
-        )}
+
+          <button
+            type="button"
+            onClick={() => onToggleTask(task)}
+            className="min-w-0 flex-1 flex items-center gap-1.5 text-left cursor-pointer"
+          >
+            <WorkTypeIcon
+              workType={iconWorkType}
+              color={studyHex}
+              className="w-3 h-3 shrink-0"
+            />
+            <span
+              className={`block text-xs truncate transition-colors ${
+                task.completed
+                  ? 'line-through text-[#71717A] dark:text-[#9CA3AF]'
+                  : 'text-[#27272A] dark:text-[#E4E4E7]'
+              }`}
+            >
+              {displayTitle}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {dueLabel && (
+            <span
+              className={`text-[11px] tabular-nums ${
+                overdue
+                  ? 'text-[#A94942] dark:text-[#E07A73] font-medium'
+                  : 'text-[#71717A] dark:text-[#A1A1AA]'
+              }`}
+            >
+              {overdue ? `Overdue · ${dueLabel}` : dueLabel}
+            </span>
+          )}
+          {showActions && overdue && onRescheduleTask && onToggleReschedule && (
+            <button
+              type="button"
+              onClick={onToggleReschedule}
+              aria-label={`Reschedule "${displayTitle}"`}
+              title="Reschedule"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-[#A94942] dark:text-[#E07A73] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-colors cursor-pointer"
+            >
+              <CalendarClock className="w-3 h-3" />
+            </button>
+          )}
+          {showActions && (
+            <button
+              type="button"
+              onClick={() => onDeleteTask(task)}
+              aria-label={`Delete task "${displayTitle}"`}
+              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] transition-opacity cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {isRescheduling && todayKey && onRescheduleTask && onToggleReschedule && (
+        <InlineRescheduleStrip
+          task={task}
+          todayKey={todayKey}
+          onSelectDate={(dateKey) => {
+            onRescheduleTask(task, dateKey);
+            onToggleReschedule();
+          }}
+          onClose={onToggleReschedule}
+        />
+      )}
     </li>
   );
 }
@@ -139,6 +242,10 @@ function ModulesSummary({
   modules,
   exams = [],
   studyTasks,
+  todayKey,
+  reschedulingTaskId,
+  onSetReschedulingTaskId,
+  onRescheduleTask,
   onToggleTask,
   onDeleteTask,
   onOpenCanvasImport,
@@ -146,6 +253,10 @@ function ModulesSummary({
   modules: AcademicModule[];
   exams?: ExamItem[];
   studyTasks: TodoTaskItem[];
+  todayKey?: string;
+  reschedulingTaskId: string | null;
+  onSetReschedulingTaskId: (id: string | null) => void;
+  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
   onOpenCanvasImport?: () => void;
@@ -341,6 +452,14 @@ function ModulesSummary({
                                         studyHex={rowHex}
                                         displayTitle={displayTitle}
                                         iconWorkType={iconWorkType}
+                                        todayKey={todayKey}
+                                        isRescheduling={reschedulingTaskId === task.id}
+                                        onToggleReschedule={() =>
+                                          onSetReschedulingTaskId(
+                                            reschedulingTaskId === task.id ? null : task.id
+                                          )
+                                        }
+                                        onRescheduleTask={onRescheduleTask}
                                         onToggleTask={onToggleTask}
                                         onDeleteTask={onDeleteTask}
                                       />
@@ -371,15 +490,17 @@ export function DualChecklists({
   exams = [],
   historyCount,
   isLoading,
+  todayKey,
   onAddTask,
   onToggleTask,
   onDeleteTask,
-  onScheduleStudyBlock,
+  onRescheduleTask,
   onOpenHistory,
   onOpenCanvasImport,
 }: DualChecklistsProps) {
   const [viewMode, setViewMode] = useState<StudyViewMode>('tasks');
   const [justCompletedId, setJustCompletedId] = useState<string | null>(null);
+  const [reschedulingTaskId, setReschedulingTaskId] = useState<string | null>(null);
 
   const visibleDaily = useMemo(
     () =>
@@ -432,6 +553,8 @@ export function DualChecklists({
       ? stripAcademicTitlePrefix(task.title, matched?.subject, { stripSubject: true })
       : task.title;
     const formattedDue = formatShortDueDate(task.due);
+    const overdue = Boolean(todayKey && isTaskOverdue(task, todayKey));
+    const isRescheduling = reschedulingTaskId === task.id;
     const showDailyMeta = !isStudy && (Boolean(formattedDue) || Boolean(task.notes));
     const showPop = justCompletedId === task.id && task.completed;
 
@@ -439,137 +562,173 @@ export function DualChecklists({
       <li
         key={task.id}
         data-testid={`task-row-${task.id}`}
-        className={`group flex items-start justify-between gap-2 py-2 first:pt-1 last:pb-0 rounded-md transition-opacity duration-200 ${
+        data-overdue={overdue ? 'true' : undefined}
+        className={`group py-2 first:pt-1 last:pb-0 rounded-md transition-opacity duration-200 ${
           showPop ? 'cadence-row-flash' : ''
         } ${
           task.completed ? 'opacity-65' : 'opacity-100'
         }`}
       >
-        <div className="flex items-start gap-2.5 min-w-0 flex-1">
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={task.completed}
-            data-testid={`task-check-${task.id}`}
-            onClick={() => handleToggleWithFeedback(task)}
-            aria-label={`Mark "${displayTitle}" ${
-              task.completed ? 'incomplete' : 'complete'
-            }`}
-            style={
-              swatchHex && task.completed
-                ? { backgroundColor: swatchHex, borderColor: swatchHex }
-                : swatchHex
-                ? { borderColor: swatchHex }
-                : undefined
-            }
-            className={`group/check relative inline-flex items-center justify-center w-[17px] h-[17px] rounded-full border-[1.5px] shrink-0 mt-0.5 transition-all duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#3F5E78] focus-visible:outline-offset-2 cursor-pointer ${
-              task.completed
-                ? swatchHex
-                  ? 'text-white'
-                  : 'bg-[#3F3F46] dark:bg-[#71717A] border-[#3F3F46] dark:border-[#71717A] text-white'
-                : 'border-[#B8B8BE] dark:border-[#495168] bg-white dark:bg-[#191D26] hover:border-[#3F5E78] dark:hover:border-[#8FB4D4] hover:scale-105 text-[#52525B] dark:text-[#A1A1AA]'
-            }`}
-          >
-            {showPop && (
-              <span
-                aria-hidden="true"
-                style={swatchHex ? { borderColor: swatchHex } : undefined}
-                className="cadence-check-ring pointer-events-none absolute inset-0 rounded-full border-2 border-[#3F3F46] dark:border-[#A1A1AA]"
-              />
-            )}
-            <Check
-              aria-hidden="true"
-              strokeWidth={3}
-              className={`w-2.5 h-2.5 transition-opacity duration-150 ${
-                task.completed
-                  ? `text-white opacity-100 ${showPop ? 'cadence-check-pop' : ''}`
-                  : 'opacity-0 group-hover/check:opacity-45'
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={task.completed}
+              data-testid={`task-check-${task.id}`}
+              onClick={() => handleToggleWithFeedback(task)}
+              aria-label={`Mark "${displayTitle}" ${
+                task.completed ? 'incomplete' : 'complete'
               }`}
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleToggleWithFeedback(task)}
-            className="min-w-0 flex-1 text-left cursor-pointer"
-          >
-            <span
-              className={`block text-[13px] font-medium leading-snug truncate transition-colors ${
+              style={
+                swatchHex && task.completed
+                  ? { backgroundColor: swatchHex, borderColor: swatchHex }
+                  : swatchHex
+                  ? { borderColor: swatchHex }
+                  : undefined
+              }
+              className={`group/check relative inline-flex items-center justify-center w-[17px] h-[17px] rounded-full border-[1.5px] shrink-0 mt-0.5 transition-all duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-[#3F5E78] focus-visible:outline-offset-2 cursor-pointer ${
                 task.completed
-                  ? 'line-through text-[#71717A] dark:text-[#9CA3AF]'
-                  : 'text-[#18181B] dark:text-[#F4F4F5]'
+                  ? swatchHex
+                    ? 'text-white'
+                    : 'bg-[#3F3F46] dark:bg-[#71717A] border-[#3F3F46] dark:border-[#71717A] text-white'
+                  : 'border-[#B8B8BE] dark:border-[#495168] bg-white dark:bg-[#191D26] hover:border-[#3F5E78] dark:hover:border-[#8FB4D4] hover:scale-105 text-[#52525B] dark:text-[#A1A1AA]'
               }`}
             >
-              {displayTitle}
-            </span>
-
-            {isStudy ? (
-              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5 text-xs text-[#52525B] dark:text-[#A1A1AA] min-w-0">
+              {showPop && (
                 <span
-                  data-testid={`task-subject-tag-${task.id}`}
-                  className="inline-flex items-center gap-1 font-medium text-[#3F3F46] dark:text-[#D4D4D8] shrink-0"
-                >
-                  <WorkTypeIcon
-                    workType={iconWorkType}
-                    color={swatchHex}
-                    className="w-3 h-3 shrink-0"
-                  />
-                  <span>
-                    {matched
-                      ? matched.subject.code
-                      : iconWorkType === 'assignment'
-                      ? 'Work'
-                      : 'Study'}
-                  </span>
-                </span>
+                  aria-hidden="true"
+                  style={swatchHex ? { borderColor: swatchHex } : undefined}
+                  className="cadence-check-ring pointer-events-none absolute inset-0 rounded-full border-2 border-[#3F3F46] dark:border-[#A1A1AA]"
+                />
+              )}
+              <Check
+                aria-hidden="true"
+                strokeWidth={3}
+                className={`w-2.5 h-2.5 transition-opacity duration-150 ${
+                  task.completed
+                    ? `text-white opacity-100 ${showPop ? 'cadence-check-pop' : ''}`
+                    : 'opacity-0 group-hover/check:opacity-45'
+                }`}
+              />
+            </button>
 
-                {formattedDue && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{formattedDue}</span>
-                  </>
-                )}
+            <button
+              type="button"
+              onClick={() => handleToggleWithFeedback(task)}
+              className="min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <span
+                className={`block text-[13px] font-medium leading-snug truncate transition-colors ${
+                  task.completed
+                    ? 'line-through text-[#71717A] dark:text-[#9CA3AF]'
+                    : 'text-[#18181B] dark:text-[#F4F4F5]'
+                }`}
+              >
+                {displayTitle}
               </span>
-            ) : (
-              showDailyMeta && (
+
+              {isStudy ? (
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5 text-xs text-[#52525B] dark:text-[#A1A1AA] min-w-0">
+                  <span
+                    data-testid={`task-subject-tag-${task.id}`}
+                    className="inline-flex items-center gap-1 font-medium text-[#3F3F46] dark:text-[#D4D4D8] shrink-0"
+                  >
+                    <WorkTypeIcon
+                      workType={iconWorkType}
+                      color={swatchHex}
+                      className="w-3 h-3 shrink-0"
+                    />
+                    <span>
+                      {matched
+                        ? matched.subject.code
+                        : iconWorkType === 'assignment'
+                        ? 'Work'
+                        : 'Study'}
+                    </span>
+                  </span>
+
                   {formattedDue && (
-                    <span className="tabular-nums">{formattedDue}</span>
-                  )}
-                  {task.notes && (
                     <>
-                      {formattedDue && <span aria-hidden="true">·</span>}
-                      <span className="truncate">{task.notes}</span>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        data-testid={overdue ? `task-overdue-${task.id}` : undefined}
+                        className={`tabular-nums ${
+                          overdue
+                            ? 'text-[#A94942] dark:text-[#E07A73] font-medium'
+                            : ''
+                        }`}
+                      >
+                        {overdue ? `Overdue · ${formattedDue}` : formattedDue}
+                      </span>
                     </>
                   )}
                 </span>
-              )
-            )}
-          </button>
-        </div>
+              ) : (
+                showDailyMeta && (
+                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5 text-xs text-[#52525B] dark:text-[#A1A1AA] min-w-0">
+                    {formattedDue && (
+                      <span
+                        data-testid={overdue ? `task-overdue-${task.id}` : undefined}
+                        className={`tabular-nums ${
+                          overdue
+                            ? 'text-[#A94942] dark:text-[#E07A73] font-medium'
+                            : ''
+                        }`}
+                      >
+                        {overdue ? `Overdue · ${formattedDue}` : formattedDue}
+                      </span>
+                    )}
+                    {task.notes && (
+                      <>
+                        {formattedDue && <span aria-hidden="true">·</span>}
+                        <span className="truncate">{task.notes}</span>
+                      </>
+                    )}
+                  </span>
+                )
+              )}
+            </button>
+          </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          {!isStudy && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            {overdue && onRescheduleTask && (
+              <button
+                type="button"
+                onClick={() =>
+                  setReschedulingTaskId((cur) => (cur === task.id ? null : task.id))
+                }
+                aria-label={`Reschedule "${displayTitle}"`}
+                title="Reschedule"
+                data-testid={`task-reschedule-btn-${task.id}`}
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#A94942] dark:text-[#E07A73] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-colors cursor-pointer"
+              >
+                <CalendarClock className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => onScheduleStudyBlock(task)}
-              aria-label={`Schedule "${task.title}" on calendar`}
-              title="Schedule on calendar"
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-50 group-hover:opacity-100 focus:opacity-100 hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-opacity cursor-pointer"
+              onClick={() => onDeleteTask(task)}
+              aria-label={`Delete task "${displayTitle}"`}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-50 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-opacity cursor-pointer"
             >
-              <CalendarPlus className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onDeleteTask(task)}
-            aria-label={`Delete task "${displayTitle}"`}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] opacity-50 group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-opacity cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          </div>
         </div>
+
+        {isRescheduling && todayKey && onRescheduleTask && (
+          <InlineRescheduleStrip
+            task={task}
+            todayKey={todayKey}
+            onSelectDate={(dateKey) => {
+              onRescheduleTask(task, dateKey);
+              setReschedulingTaskId(null);
+            }}
+            onClose={() => setReschedulingTaskId(null)}
+          />
+        )}
       </li>
     );
   };
@@ -652,6 +811,10 @@ export function DualChecklists({
           modules={modules}
           exams={exams}
           studyTasks={visibleStudy}
+          todayKey={todayKey}
+          reschedulingTaskId={reschedulingTaskId}
+          onSetReschedulingTaskId={setReschedulingTaskId}
+          onRescheduleTask={onRescheduleTask}
           onToggleTask={handleToggleWithFeedback}
           onDeleteTask={onDeleteTask}
           onOpenCanvasImport={onOpenCanvasImport}

@@ -13,10 +13,14 @@ import {
 } from './components/CanvasImportPage';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { DualChecklists } from './components/DualChecklists';
+import { HabitHistoryModal } from './components/HabitHistoryModal';
+import { HabitScheduleModal } from './components/HabitScheduleModal';
 import { HabitTrackerCard } from './components/HabitTrackerCard';
 import { MindsetHistoryModal } from './components/MindsetHistoryModal';
 import { MindsetTrackerCard } from './components/MindsetTrackerCard';
+import { MissedTasksModal } from './components/MissedTasksModal';
 import { OverallProgressCard } from './components/OverallProgressCard';
+import { ProgressHistoryModal } from './components/ProgressHistoryModal';
 import { TaskHistoryModal } from './components/TaskHistoryModal';
 import { TopBar } from './components/TopBar';
 import { createDefaultHabits } from './data/defaultHabits';
@@ -25,6 +29,7 @@ import {
   buildHabitOverridesMap,
   buildProfileFingerprint,
   buildRecordMap,
+  deleteTaskHistoryDocs,
   ensureUserWorkspaceInitialized,
   serial,
   stripImmutableFields,
@@ -52,6 +57,7 @@ import {
   fetchGoogleTasks,
   GoogleApiAuthError,
   toggleGoogleTask,
+  updateGoogleTaskDue,
 } from './services/googleWorkspace';
 import type {
   AcademicModule,
@@ -72,7 +78,8 @@ import { parseManualCanvasJson } from './utils/manualImport';
 import {
   autoColorizeCalendarEvents,
   buildAutonomousPlan,
-  buildQuickBarSubjectPlacementDraft,
+  buildHabitDateToggleWithAutoSync,
+  buildHabitWeekdayToggleUpdate,
   buildUpcomingAssignmentScheduleDraft,
   buildUpcomingExamScheduleDraft,
   computeWeeklyProgress,
@@ -83,11 +90,12 @@ import {
   formatRRuleHuman,
   GENERAL_EVENT_COLOR_ID,
   getHabitScheduleOverrideKey,
+  getOverdueReviewTasks,
   getWeekDates,
   hasMeaningfulDescription,
-  inferWorkTypeFromText,
   matchSubjectInModules,
   mergeCalendarAndStoredExams,
+  removeTaskIdsFromHistory,
   resolveDraftClassification,
   resolveStudyBlockColorId,
   sortAssignmentsByDue,
@@ -106,6 +114,7 @@ const STORAGE_KEYS = {
   dismissedExams: 'cadence-dismissed-exams-v1',
   hasCustomImport: 'cadence-has-custom-import-v1',
   taskHistory: 'cadence-task-history-v1',
+  progressResetAt: 'cadence-progress-reset-at-v1',
   mindsetLogs: 'cadence-mindset-logs-v1',
   habits: 'cadence-habits-v1',
   habitLogs: 'cadence-habit-logs-v1',
@@ -286,6 +295,7 @@ export default function App() {
   >(new Map());
   const deletedTempIdsRef = useRef<Set<string>>(new Set());
   const deletedRemoteIdsRef = useRef<Set<string>>(new Set());
+  const deletedTaskHistoryIdsRef = useRef<Set<string>>(new Set());
   const toggledTempStatesRef = useRef<
     Map<string, { completed: boolean; completedAt?: string }>
   >(new Map());
@@ -319,18 +329,36 @@ export default function App() {
 
   // Persistent All-Time Completed Task History
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isProgressHistoryOpen, setIsProgressHistoryOpen] = useState(false);
   const [isMindsetHistoryOpen, setIsMindsetHistoryOpen] = useState(false);
+  const [isHabitHistoryOpen, setIsHabitHistoryOpen] = useState(false);
+  const [isHabitEditorOpen, setIsHabitEditorOpen] = useState(false);
+  const [isMissedModalOpen, setIsMissedModalOpen] = useState(false);
+  const [reviewNow, setReviewNow] = useState<Date>(() => new Date());
+  const autoOpenedMissedDayRef = useRef<string | null>(null);
   const [taskHistory, setTaskHistory] = useState<TaskHistoryEntry[]>(() => {
     const saved = loadJsonFromStorage<TaskHistoryEntry[]>(STORAGE_KEYS.taskHistory);
     return Array.isArray(saved) ? saved : [];
   });
+  const [progressResetAt, setProgressResetAt] = useState<string>(() => {
+    const saved = loadJsonFromStorage<string>(STORAGE_KEYS.progressResetAt);
+    return typeof saved === 'string' ? saved : '';
+  });
 
   useEffect(() => {
-    setTaskHistory((prev) => syncCompletedTasksToHistory(tasks, prev));
+    setTaskHistory((prev) =>
+      syncCompletedTasksToHistory(tasks, prev, deletedTaskHistoryIdsRef.current)
+    );
   }, [tasks]);
 
   useEffect(() => {
-    setTaskHistory((prev) => syncCompletedAssignmentsToHistory(assignments, prev));
+    setTaskHistory((prev) =>
+      syncCompletedAssignmentsToHistory(
+        assignments,
+        prev,
+        deletedTaskHistoryIdsRef.current
+      )
+    );
   }, [assignments]);
 
   useEffect(() => {
@@ -343,6 +371,17 @@ export default function App() {
       // ignore storage errors
     }
   }, [taskHistory]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEYS.progressResetAt,
+        JSON.stringify(progressResetAt)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [progressResetAt]);
 
   // Persistent daily Mindset check-in entries (Energy, Focus, Motivation)
   const [mindsetLogs, setMindsetLogs] = useState<MindsetLogEntry[]>(() => {
@@ -527,11 +566,18 @@ export default function App() {
 
   const handleToggleHabitScheduleDate = useCallback(
     (habitId: string, dateKey: string, nextScheduled: boolean) => {
-      const overrideKey = getHabitScheduleOverrideKey(habitId, dateKey);
-      setHabitScheduleOverrides((prev) => ({
-        ...prev,
-        [overrideKey]: nextScheduled,
-      }));
+      const targetHabit = habits.find((h) => h.id === habitId);
+      if (targetHabit) {
+        setHabitScheduleOverrides((prev) =>
+          buildHabitDateToggleWithAutoSync(targetHabit, dateKey, nextScheduled, prev)
+        );
+      } else {
+        const overrideKey = getHabitScheduleOverrideKey(habitId, dateKey);
+        setHabitScheduleOverrides((prev) => ({
+          ...prev,
+          [overrideKey]: nextScheduled,
+        }));
+      }
       if (!nextScheduled) {
         setHabitLogs((prev) => {
           const current = prev[dateKey];
@@ -543,25 +589,56 @@ export default function App() {
         });
       }
     },
+    [habits]
+  );
+
+  const handleAddHabit = useCallback(
+    (name: string, days: number[], specificDates?: string[]) => {
+      const id = `habit-${Date.now()}`;
+      setHabits((prev) => [
+        ...prev,
+        {
+          id,
+          name: name.trim(),
+          days,
+        },
+      ]);
+      if (specificDates && specificDates.length > 0) {
+        setHabitScheduleOverrides((prev) => {
+          const next = { ...prev };
+          for (const dateKey of specificDates) {
+            next[getHabitScheduleOverrideKey(id, dateKey)] = true;
+          }
+          return next;
+        });
+      }
+    },
     []
   );
 
-  const handleAddHabit = useCallback((name: string, days: number[]) => {
-    setHabits((prev) => [
-      ...prev,
-      {
-        id: `habit-${Date.now()}`,
-        name: name.trim(),
-        days,
-      },
-    ]);
-  }, []);
-
-  const handleUpdateHabitDays = useCallback((habitId: string, days: number[]) => {
-    setHabits((prev) =>
-      prev.map((h) => (h.id === habitId ? { ...h, days } : h))
-    );
-  }, []);
+  const handleToggleHabitWeekday = useCallback(
+    (
+      habit: HabitItem,
+      weekday: number,
+      nextScheduled: boolean,
+      fromYear: number,
+      fromMonthIndex: number
+    ) => {
+      const updated = buildHabitWeekdayToggleUpdate(
+        habit,
+        weekday,
+        nextScheduled,
+        habitScheduleOverrides,
+        fromYear,
+        fromMonthIndex
+      );
+      setHabits((prev) =>
+        prev.map((h) => (h.id === habit.id ? { ...h, days: updated.days } : h))
+      );
+      setHabitScheduleOverrides(updated.overrides);
+    },
+    [habitScheduleOverrides]
+  );
 
   const handleDeleteHabit = useCallback((habitId: string) => {
     setHabits((prev) => prev.filter((h) => h.id !== habitId));
@@ -582,6 +659,14 @@ export default function App() {
     });
   }, []);
 
+  const handleResetHabitLogs = useCallback(() => {
+    setHabitLogs({});
+  }, []);
+
+  const handleResetMindsetLogs = useCallback(() => {
+    setMindsetLogs([]);
+  }, []);
+
   const currentWeekDates = useMemo(
     () => getWeekDates(new Date(`${todayKey}T12:00:00`)),
     [todayKey]
@@ -594,9 +679,10 @@ export default function App() {
         tasks,
         taskHistory,
         assignments,
-        new Date(`${todayKey}T12:00:00`)
+        new Date(`${todayKey}T12:00:00`),
+        progressResetAt
       ),
-    [currentWeekDates, tasks, taskHistory, assignments, todayKey]
+    [currentWeekDates, tasks, taskHistory, assignments, todayKey, progressResetAt]
   );
 
   const displayEvents = useMemo(
@@ -775,8 +861,15 @@ export default function App() {
       habitsPausedSince,
       habitPausedDates,
       dismissedExamIds: dismissedExamIdsList,
+      progressResetAt,
     }),
-    [hasCustomPastedCanvas, habitsPausedSince, habitPausedDates, dismissedExamIdsList]
+    [
+      hasCustomPastedCanvas,
+      habitsPausedSince,
+      habitPausedDates,
+      dismissedExamIdsList,
+      progressResetAt,
+    ]
   );
 
   const latestLocalRef = useRef({
@@ -881,6 +974,7 @@ export default function App() {
             setHabitsPausedSince(meta.habitsPausedSince);
             setHabitPausedDates(meta.habitPausedDates);
             setDismissedExamIds(new Set(meta.dismissedExamIds));
+            setProgressResetAt(meta.progressResetAt ?? '');
           },
           onModules: (items) => {
             if (cancelled) return;
@@ -928,7 +1022,12 @@ export default function App() {
             if (cancelled) return;
             cloudTaskHistoryMapRef.current = buildRecordMap(cloudUid, items, (t) => toFirestoreDocId(t.id), serial.taskHistory);
             loadedSlicesRef.current.add('taskHistory');
-            setTaskHistory(items);
+            const deletedIds = deletedTaskHistoryIdsRef.current;
+            setTaskHistory(
+              deletedIds.size > 0
+                ? items.filter((entry) => !deletedIds.has(entry.id))
+                : items
+            );
           },
         });
 
@@ -962,6 +1061,40 @@ export default function App() {
         : 'Changes saved locally, but could not sync to the cloud.'
     );
   }, []);
+
+  const removeHistoryEntries = useCallback(
+    (entryIds: string[]) => {
+      const uniqueIds = Array.from(new Set(entryIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      for (const id of uniqueIds) {
+        deletedTaskHistoryIdsRef.current.add(id);
+        cloudTaskHistoryMapRef.current.delete(toFirestoreDocId(id));
+      }
+      setTaskHistory((prev) => removeTaskIdsFromHistory(prev, uniqueIds));
+      if (cloudUid && isCloudReady) {
+        void deleteTaskHistoryDocs(cloudUid, uniqueIds).catch(
+          handleCloudWriteError
+        );
+      }
+    },
+    [cloudUid, isCloudReady, handleCloudWriteError]
+  );
+
+  const handleResetWeeklyProgress = useCallback(() => {
+    const resetIso = new Date().toISOString();
+    setProgressResetAt(resetIso);
+    const weekKeys = new Set(currentWeekDates.map((dt) => toLocalDateKey(dt)));
+    const idsToDelete = taskHistory
+      .filter((entry) => {
+        if (!entry.completedAt) return false;
+        const entryKey = toLocalDateKey(entry.completedAt);
+        return Boolean(entryKey && weekKeys.has(entryKey));
+      })
+      .map((entry) => entry.id);
+    if (idsToDelete.length > 0) {
+      removeHistoryEntries(idsToDelete);
+    }
+  }, [currentWeekDates, taskHistory, removeHistoryEntries]);
 
   // Debounced, no-op-guarded Firestore diff writers (never write on keystrokes)
   useEffect(() => {
@@ -1171,6 +1304,7 @@ export default function App() {
     clearGoogleCalendarListCache();
     fetchedCalendarWindowRef.current = null;
     setPendingCalendarPlacement(null);
+    deletedTaskHistoryIdsRef.current.clear();
     setUser(null);
     setNeedsAuth(true);
     setEvents([]);
@@ -1332,12 +1466,17 @@ export default function App() {
         }
       }
 
+      const studyTaskIds = tasks
+        .filter((t) => t.category === 'study_uni')
+        .map((t) => t.id);
+      const assignmentHistoryIds = assignments.map((a) => `assign-hist-${a.id}`);
       setModules([]);
       setAssignments([]);
       setExams([]);
       setDismissedExamIds(new Set());
       setPendingCalendarPlacement(null);
       setTasks((prev) => prev.filter((t) => t.category !== 'study_uni'));
+      removeHistoryEntries([...studyTaskIds, ...assignmentHistoryIds]);
       setEvents((prev) => filterOutModuleCalendarEvents(prev));
       setHasCustomPastedCanvas(true);
       setResetNotice('Cleared module, assignments, and exams.');
@@ -1401,6 +1540,7 @@ export default function App() {
 
   const handleDeleteAssignment = (assignmentId: string) => {
     setAssignments((prev) => prev.filter((a) => a.id !== assignmentId));
+    removeHistoryEntries([`assign-hist-${assignmentId}`]);
   };
 
   const handleAddManualExam = (examInput: Omit<ExamItem, 'id' | 'source'>) => {
@@ -1465,7 +1605,7 @@ export default function App() {
     const hasExplicitSlot = Boolean(prefill?.startTime && prefill?.endTime);
     const titleVal = prefill?.title ?? '';
     const cls = resolveDraftClassification(titleVal, modules, {
-      forcedCategory: prefill?.category ?? 'daily_life',
+      forcedCategory: prefill?.category ?? 'study_uni',
       forcedWorkType: prefill?.workTypeLocked ? prefill.workType : undefined,
     });
     const resolvedSubjectId = prefill?.subjectId ?? cls.subjectId;
@@ -1485,12 +1625,7 @@ export default function App() {
       prefill?.lockedContext === 'daily_task'
         ? false
         : true;
-    const includeCalendar =
-      prefill?.includeCalendar !== undefined
-        ? prefill.includeCalendar
-        : prefill?.category === 'daily_life' && prefill.date === ''
-        ? false
-        : true;
+    const includeCalendar = true;
     setPendingConfirmation({
       type: 'create_combined',
       title: prefill?.isMoreOptions
@@ -1509,11 +1644,12 @@ export default function App() {
       lockedContext: prefill?.lockedContext ?? 'general',
       isMoreOptions: Boolean(prefill?.isMoreOptions),
       hideDragOption: Boolean(prefill?.hideDragOption),
+      allowNoTiming: false,
       includeCalendar,
       includeTask,
       calendarDraft: {
         title: titleVal,
-        date: dateVal,
+        date: dateVal || today,
         startTime: prefill?.startTime ?? '',
         endTime: prefill?.endTime ?? '',
         isAllDay: false,
@@ -1529,7 +1665,7 @@ export default function App() {
       taskDraft: {
         title: titleVal,
         notes: prefill?.notes ?? '',
-        dueDate: includeCalendar ? (prefill?.dueDate ?? dateVal) : '',
+        dueDate: prefill?.dueDate || dateVal || today,
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,
@@ -1557,6 +1693,7 @@ export default function App() {
       description: '',
       confirmLabel: 'Save',
       lockedContext: 'general',
+      allowNoTiming: true,
       includeCalendar: false,
       includeTask: true,
       calendarDraft: {
@@ -1650,6 +1787,113 @@ export default function App() {
     [isGoogleConnected]
   );
 
+  const deleteTaskImmediately = useCallback(
+    (task: TodoTaskItem) => {
+      const pairedEvents = findPairedEventsForTask(task, events);
+      const pairedEventIds = new Set(pairedEvents.map((ev) => ev.id));
+
+      deletedTempIdsRef.current.add(task.id);
+      if (task.source === 'google' && !inFlightTaskCreationsRef.current.has(task.id)) {
+        deletedRemoteIdsRef.current.add(task.id);
+      }
+      for (const ev of pairedEvents) {
+        deletedTempIdsRef.current.add(ev.id);
+        if (ev.source === 'google' && !inFlightEventCreationsRef.current.has(ev.id)) {
+          deletedRemoteIdsRef.current.add(ev.id);
+        }
+      }
+
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
+      removeHistoryEntries([task.id]);
+      if (pairedEventIds.size > 0) {
+        setEvents((prev) => prev.filter((ev) => !pairedEventIds.has(ev.id)));
+      }
+
+      const pendingTaskPromise = inFlightTaskCreationsRef.current.get(task.id);
+      const needsRemoteTaskDelete =
+        Boolean(pendingTaskPromise) ||
+        (task.source === 'google' && Boolean(task.taskListId) && isGoogleConnected);
+      const remoteEventsToDelete = pairedEvents.filter(
+        (ev) =>
+          inFlightEventCreationsRef.current.has(ev.id) ||
+          (ev.source === 'google' && isGoogleConnected)
+      );
+
+      if (needsRemoteTaskDelete || remoteEventsToDelete.length > 0) {
+        inFlightMutationCountRef.current += 1;
+        void (async () => {
+          try {
+            const token = await getAccessToken();
+            if (!token) throw new GoogleApiAuthError();
+
+            if (pendingTaskPromise) {
+              const resolvedTask = await pendingTaskPromise.catch(() => null);
+              if (resolvedTask?.taskListId) {
+                await deleteGoogleTask(
+                  token,
+                  resolvedTask.taskListId,
+                  resolvedTask.id
+                ).catch(() => undefined);
+              }
+            } else if (task.source === 'google' && task.taskListId) {
+              await deleteGoogleTask(token, task.taskListId, task.id);
+            }
+
+            await Promise.all(
+              remoteEventsToDelete.map(async (ev) => {
+                const pendingEv = inFlightEventCreationsRef.current.get(ev.id);
+                if (pendingEv) {
+                  const resolvedEv = await pendingEv.catch(() => null);
+                  if (resolvedEv) {
+                    await deleteGoogleCalendarEvent(
+                      token,
+                      resolvedEv.id,
+                      resolvedEv.calendarId
+                    ).catch(() => undefined);
+                  }
+                } else if (ev.source === 'google') {
+                  await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
+                }
+              })
+            );
+            lastSyncAtRef.current = Date.now();
+          } catch (err: unknown) {
+            if (err instanceof GoogleApiAuthError) {
+              clearCachedAccessToken();
+              setNeedsAuth(true);
+            }
+            deletedRemoteIdsRef.current.delete(task.id);
+            deletedTaskHistoryIdsRef.current.delete(task.id);
+            for (const ev of pairedEvents) deletedRemoteIdsRef.current.delete(ev.id);
+            setTasks((prev) =>
+              prev.some((t) => t.id === task.id) ? prev : [task, ...prev]
+            );
+            if (pairedEvents.length > 0) {
+              setEvents((prev) => {
+                const existingIds = new Set(prev.map((ev) => ev.id));
+                return [
+                  ...prev,
+                  ...pairedEvents.filter((ev) => !existingIds.has(ev.id)),
+                ];
+              });
+            }
+            setWorkspaceError(
+              err instanceof Error
+                ? err.message
+                : 'Failed to delete from Google Workspace.'
+            );
+          } finally {
+            inFlightMutationCountRef.current = Math.max(
+              0,
+              inFlightMutationCountRef.current - 1
+            );
+          }
+        })();
+      }
+    },
+    [events, isGoogleConnected, removeHistoryEntries]
+  );
+
   const handleDeleteChecklistTask = (task: TodoTaskItem) => {
     setPendingConfirmation({
       type: 'delete_task',
@@ -1661,60 +1905,97 @@ export default function App() {
     });
   };
 
-  const handleScheduleTaskBlock = (task: TodoTaskItem) => {
-    if (task.category === 'study_uni') {
-      const matched = matchSubjectInModules(
-        `${task.title} ${task.notes ?? ''}`,
-        modules,
-        task.subjectId
+  const handleRescheduleTask = useCallback(
+    (task: TodoTaskItem, newDateKey: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateKey)) return;
+      setTasks((prev) =>
+        prev.map((t) => (t.id === task.id ? { ...t, due: newDateKey } : t))
       );
-      const rawWorkType =
-        task.workType ?? inferWorkTypeFromText(`${task.title} ${task.notes ?? ''}`);
-      const workType = rawWorkType === 'assignment' ? 'assignment' : 'study';
-      activateUpcomingPlacement(
-        buildQuickBarSubjectPlacementDraft(task.title, modules, {
-          workType,
-          subjectId: matched?.subject.id,
-          linkedTaskId: task.id,
-          description: task.notes ?? '',
-          notes: task.notes ?? '',
-          dueDate: task.due ? task.due.slice(0, 10) : '',
-          includeTask: false,
-          lockedContext: 'study_task',
-        })
-      );
+      if (isGoogleConnected && task.source === 'google' && task.taskListId) {
+        const listId = task.taskListId;
+        void (async () => {
+          try {
+            const token = await getAccessToken();
+            if (token) {
+              await updateGoogleTaskDue(token, listId, task.id, newDateKey);
+            }
+          } catch {
+            // Keep optimistic reschedule; next sync reconciles if offline
+          }
+        })();
+      }
+    },
+    [isGoogleConnected]
+  );
+
+  const overdueReviewTasks = useMemo(
+    () => getOverdueReviewTasks(tasks, todayKey, reviewNow),
+    [tasks, todayKey, reviewNow]
+  );
+
+  const dismissMissedReview = useCallback(() => {
+    setIsMissedModalOpen(false);
+    try {
+      window.localStorage.setItem(`cadence-missed-review-dismissed-${todayKey}`, '1');
+    } catch {
+      // Ignore storage quota/privacy errors
+    }
+  }, [todayKey]);
+
+  // Periodically refresh local clock so crossing 21:00 triggers the end-of-day reminder
+  useEffect(() => {
+    const timer = window.setInterval(() => setReviewNow(new Date()), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Auto-open the Missed Tasks reminder once per day when overdue tasks exist
+  useEffect(() => {
+    if (isLoadingTasks) return;
+    if (overdueReviewTasks.length === 0) return;
+    if (autoOpenedMissedDayRef.current === todayKey) return;
+    const anyOtherModalOpen =
+      Boolean(pendingConfirmation) ||
+      isHistoryOpen ||
+      isProgressHistoryOpen ||
+      isMindsetHistoryOpen ||
+      isHabitHistoryOpen ||
+      isHabitEditorOpen;
+    if (anyOtherModalOpen) return;
+    try {
+      if (window.localStorage.getItem(`cadence-missed-review-dismissed-${todayKey}`)) {
+        autoOpenedMissedDayRef.current = todayKey;
+        return;
+      }
+    } catch {
+      // Proceed even if storage unavailable
+    }
+    autoOpenedMissedDayRef.current = todayKey;
+    setIsMissedModalOpen(true);
+  }, [
+    isLoadingTasks,
+    overdueReviewTasks.length,
+    todayKey,
+    pendingConfirmation,
+    isHistoryOpen,
+    isProgressHistoryOpen,
+    isMindsetHistoryOpen,
+    isHabitHistoryOpen,
+    isHabitEditorOpen,
+  ]);
+
+  useEffect(() => {
+    if (isMissedModalOpen && overdueReviewTasks.length === 0) {
+      setIsMissedModalOpen(false);
+    }
+  }, [isMissedModalOpen, overdueReviewTasks.length]);
+
+  const handleDeleteHistoryEntry = (entry: TaskHistoryEntry) => {
+    const activeTask = tasks.find((t) => t.id === entry.id);
+    if (activeTask) {
+      handleDeleteChecklistTask(activeTask);
       return;
     }
-
-    const dailyDefaultDate = task.due ? task.due.slice(0, 10) : getTodayDateString();
-    setPendingConfirmation({
-      type: 'create_combined',
-      title: 'Schedule Task',
-      description: '',
-      confirmLabel: 'Save',
-      lockedContext: 'daily_task',
-      includeCalendar: true,
-      includeTask: false,
-      calendarDraft: {
-        title: task.title,
-        date: dailyDefaultDate,
-        startTime: '',
-        endTime: '',
-        isAllDay: false,
-        isReminder: true,
-        location: '',
-        description: task.notes ?? '',
-        recurrenceFrequency: 'none',
-        colorId: GENERAL_EVENT_COLOR_ID,
-        linkedTaskId: task.id,
-      },
-      taskDraft: {
-        title: task.title,
-        notes: task.notes ?? '',
-        dueDate: dailyDefaultDate,
-        category: 'daily_life',
-      },
-    });
+    removeHistoryEntries([entry.id]);
   };
 
   const activateUpcomingPlacement = useCallback(
@@ -1836,11 +2117,42 @@ export default function App() {
         };
         setEvents((prev) => [...prev, optimisticEvent]);
         if (!optTaskId && calDraft.linkedTaskId) {
+          const linkedId = calDraft.linkedTaskId;
+          const nextDue = calDraft.date || undefined;
+          const existingLinked = tasks.find((t) => t.id === linkedId);
           setTasks((prev) =>
             prev.map((t) =>
-              t.id === calDraft.linkedTaskId ? { ...t, calendarEventId: optCalId } : t
+              t.id === linkedId
+                ? {
+                    ...t,
+                    calendarEventId: optCalId,
+                    due: t.due && t.due.trim().length > 0 ? t.due : nextDue,
+                  }
+                : t
             )
           );
+          if (
+            isGoogleConnected &&
+            nextDue &&
+            existingLinked &&
+            existingLinked.source === 'google' &&
+            existingLinked.taskListId &&
+            !(existingLinked.due && existingLinked.due.trim().length > 0)
+          ) {
+            void getAccessToken()
+              .then((token) => {
+                if (token && existingLinked.taskListId) {
+                  return updateGoogleTaskDue(
+                    token,
+                    existingLinked.taskListId,
+                    linkedId,
+                    nextDue
+                  );
+                }
+                return undefined;
+              })
+              .catch(() => undefined);
+          }
         }
       }
 
@@ -2045,6 +2357,7 @@ export default function App() {
       setEvents((prev) => prev.filter((item) => item.id !== ev.id));
       if (pairedTaskIds.size > 0) {
         setTasks((prev) => prev.filter((t) => !pairedTaskIds.has(t.id)));
+        removeHistoryEntries(Array.from(pairedTaskIds));
       }
 
       const pendingEvPromise = inFlightEventCreationsRef.current.get(ev.id);
@@ -2105,6 +2418,9 @@ export default function App() {
               prev.some((item) => item.id === ev.id) ? prev : [...prev, ev]
             );
             if (pairedTasks.length > 0) {
+              for (const t of pairedTasks) {
+                deletedTaskHistoryIdsRef.current.delete(t.id);
+              }
               setTasks((prev) => {
                 const existingIds = new Set(prev.map((t) => t.id));
                 return [...pairedTasks.filter((t) => !existingIds.has(t.id)), ...prev];
@@ -2132,106 +2448,7 @@ export default function App() {
     }
 
     if (confirmed.type === 'delete_task' && confirmed.targetTask) {
-      const task = confirmed.targetTask;
-      const pairedEvents = findPairedEventsForTask(task, events);
-      const pairedEventIds = new Set(pairedEvents.map((ev) => ev.id));
-
-      deletedTempIdsRef.current.add(task.id);
-      if (task.source === 'google' && !inFlightTaskCreationsRef.current.has(task.id)) {
-        deletedRemoteIdsRef.current.add(task.id);
-      }
-      for (const ev of pairedEvents) {
-        deletedTempIdsRef.current.add(ev.id);
-        if (ev.source === 'google' && !inFlightEventCreationsRef.current.has(ev.id)) {
-          deletedRemoteIdsRef.current.add(ev.id);
-        }
-      }
-
-      setTasks((prev) => prev.filter((t) => t.id !== task.id));
-      if (pairedEventIds.size > 0) {
-        setEvents((prev) => prev.filter((ev) => !pairedEventIds.has(ev.id)));
-      }
-
-      const pendingTaskPromise = inFlightTaskCreationsRef.current.get(task.id);
-      const needsRemoteTaskDelete =
-        Boolean(pendingTaskPromise) ||
-        (task.source === 'google' && Boolean(task.taskListId) && isGoogleConnected);
-      const remoteEventsToDelete = pairedEvents.filter(
-        (ev) =>
-          inFlightEventCreationsRef.current.has(ev.id) ||
-          (ev.source === 'google' && isGoogleConnected)
-      );
-
-      if (needsRemoteTaskDelete || remoteEventsToDelete.length > 0) {
-        inFlightMutationCountRef.current += 1;
-        void (async () => {
-          try {
-            const token = await getAccessToken();
-            if (!token) throw new GoogleApiAuthError();
-
-            if (pendingTaskPromise) {
-              const resolvedTask = await pendingTaskPromise.catch(() => null);
-              if (resolvedTask?.taskListId) {
-                await deleteGoogleTask(
-                  token,
-                  resolvedTask.taskListId,
-                  resolvedTask.id
-                ).catch(() => undefined);
-              }
-            } else if (task.source === 'google' && task.taskListId) {
-              await deleteGoogleTask(token, task.taskListId, task.id);
-            }
-
-            await Promise.all(
-              remoteEventsToDelete.map(async (ev) => {
-                const pendingEv = inFlightEventCreationsRef.current.get(ev.id);
-                if (pendingEv) {
-                  const resolvedEv = await pendingEv.catch(() => null);
-                  if (resolvedEv) {
-                    await deleteGoogleCalendarEvent(
-                      token,
-                      resolvedEv.id,
-                      resolvedEv.calendarId
-                    ).catch(() => undefined);
-                  }
-                } else if (ev.source === 'google') {
-                  await deleteGoogleCalendarEvent(token, ev.id, ev.calendarId);
-                }
-              })
-            );
-            lastSyncAtRef.current = Date.now();
-          } catch (err: unknown) {
-            if (err instanceof GoogleApiAuthError) {
-              clearCachedAccessToken();
-              setNeedsAuth(true);
-            }
-            deletedRemoteIdsRef.current.delete(task.id);
-            for (const ev of pairedEvents) deletedRemoteIdsRef.current.delete(ev.id);
-            setTasks((prev) =>
-              prev.some((t) => t.id === task.id) ? prev : [task, ...prev]
-            );
-            if (pairedEvents.length > 0) {
-              setEvents((prev) => {
-                const existingIds = new Set(prev.map((ev) => ev.id));
-                return [
-                  ...prev,
-                  ...pairedEvents.filter((ev) => !existingIds.has(ev.id)),
-                ];
-              });
-            }
-            setWorkspaceError(
-              err instanceof Error
-                ? err.message
-                : 'Failed to delete from Google Workspace.'
-            );
-          } finally {
-            inFlightMutationCountRef.current = Math.max(
-              0,
-              inFlightMutationCountRef.current - 1
-            );
-          }
-        })();
-      }
+      deleteTaskImmediately(confirmed.targetTask);
     }
   };
 
@@ -2260,9 +2477,7 @@ export default function App() {
           )
         : cls.colorId;
 
-    const shouldIncludeCal =
-      draft.includeCalendar !== false &&
-      !(cls.category === 'daily_life' && !draft.date);
+    const shouldIncludeCal = true;
 
     handleExecuteConfirmation({
       type: 'create_combined',
@@ -2270,29 +2485,28 @@ export default function App() {
       description: '',
       confirmLabel: 'Save',
       lockedContext: draft.lockedContext ?? 'general',
+      allowNoTiming: false,
       includeCalendar: shouldIncludeCal,
       includeTask,
-      calendarDraft: shouldIncludeCal
-        ? {
-            title: cleanTitle,
-            date: draft.date,
-            startTime: draft.startTime,
-            endTime: draft.endTime,
-            isAllDay: false,
-            isReminder: false,
-            location: draft.location ?? '',
-            description: draft.description ?? '',
-            recurrenceFrequency: 'none',
-            colorId: resolvedColorId,
-            workType: cls.workType,
-            subjectId: resolvedSubjectId,
-            linkedTaskId: draft.linkedTaskId,
-          }
-        : undefined,
+      calendarDraft: {
+        title: cleanTitle,
+        date: draft.date,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+        isAllDay: false,
+        isReminder: false,
+        location: draft.location ?? '',
+        description: draft.description ?? '',
+        recurrenceFrequency: 'none',
+        colorId: resolvedColorId,
+        workType: cls.workType,
+        subjectId: resolvedSubjectId,
+        linkedTaskId: draft.linkedTaskId,
+      },
       taskDraft: {
         title: cleanTitle,
         notes: draft.notes ?? '',
-        dueDate: shouldIncludeCal ? (draft.dueDate ?? draft.date) : '',
+        dueDate: draft.dueDate || draft.date,
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,
@@ -2388,10 +2602,11 @@ export default function App() {
                     exams={displayExams}
                     historyCount={taskHistory.length}
                     isLoading={isLoadingTasks}
+                    todayKey={todayKey}
                     onAddTask={handleOpenAddTask}
                     onToggleTask={handleToggleChecklistTask}
                     onDeleteTask={handleDeleteChecklistTask}
-                    onScheduleStudyBlock={handleScheduleTaskBlock}
+                    onRescheduleTask={handleRescheduleTask}
                     onOpenHistory={() => setIsHistoryOpen(true)}
                     onOpenCanvasImport={() => setActiveSection('canvas')}
                   />
@@ -2436,6 +2651,7 @@ export default function App() {
                   summary={weeklyProgress}
                   weekDates={currentWeekDates}
                   todayKey={todayKey}
+                  onOpenHistory={() => setIsProgressHistoryOpen(true)}
                 />
               </div>
               <div className="min-w-0 flex flex-col">
@@ -2464,9 +2680,8 @@ export default function App() {
                   onToggleEnabled={handleToggleHabitsEnabled}
                   onToggleHabit={handleToggleHabit}
                   onToggleScheduleDate={handleToggleHabitScheduleDate}
-                  onAddHabit={handleAddHabit}
-                  onUpdateHabitDays={handleUpdateHabitDays}
-                  onDeleteHabit={handleDeleteHabit}
+                  onOpenEditor={() => setIsHabitEditorOpen(true)}
+                  onOpenHistory={() => setIsHabitHistoryOpen(true)}
                 />
               </div>
             </div>
@@ -2517,12 +2732,57 @@ export default function App() {
         entries={taskHistory}
         modules={modules}
         onClose={() => setIsHistoryOpen(false)}
+        onDeleteEntry={handleDeleteHistoryEntry}
+      />
+
+      <ProgressHistoryModal
+        isOpen={isProgressHistoryOpen}
+        tasks={tasks}
+        taskHistory={taskHistory}
+        assignments={assignments}
+        todayKey={todayKey}
+        resetAt={progressResetAt}
+        onClose={() => setIsProgressHistoryOpen(false)}
+        onResetProgress={handleResetWeeklyProgress}
       />
 
       <MindsetHistoryModal
         isOpen={isMindsetHistoryOpen}
         logs={mindsetLogs}
         onClose={() => setIsMindsetHistoryOpen(false)}
+        onResetLogs={handleResetMindsetLogs}
+      />
+
+      <HabitHistoryModal
+        isOpen={isHabitHistoryOpen}
+        habits={habits}
+        habitLogs={habitLogs}
+        scheduleOverrides={habitScheduleOverrides}
+        pausedDates={habitPausedDates}
+        pausedSince={habitsPausedSince}
+        onClose={() => setIsHabitHistoryOpen(false)}
+        onResetHistory={handleResetHabitLogs}
+      />
+
+      <HabitScheduleModal
+        isOpen={isHabitEditorOpen}
+        habits={habits}
+        scheduleOverrides={habitScheduleOverrides}
+        todayKey={todayKey}
+        onClose={() => setIsHabitEditorOpen(false)}
+        onToggleWeekday={handleToggleHabitWeekday}
+        onToggleDate={handleToggleHabitScheduleDate}
+        onAddHabit={(name, days) => handleAddHabit(name, days)}
+        onDeleteHabit={handleDeleteHabit}
+      />
+
+      <MissedTasksModal
+        isOpen={isMissedModalOpen}
+        tasks={overdueReviewTasks}
+        todayKey={todayKey}
+        onRescheduleTask={handleRescheduleTask}
+        onDeleteTask={deleteTaskImmediately}
+        onKeepInTodo={dismissMissedReview}
       />
     </div>
   );

@@ -41,6 +41,11 @@
           "type": "array",
           "description": "Bounded list of calendar/stored exam IDs dismissed by the user (max 300)."
         },
+        "progressResetAt": {
+          "type": "string",
+          "description": "ISO timestamp of the last weekly progress bar reset, or empty string when unset.",
+          "maxLength": 64
+        },
         "migratedFromLocal": {
           "type": "boolean",
           "description": "Sentinel flag ensuring one-time localStorage migration runs once per account."
@@ -498,6 +503,10 @@
         "notes": {
           "type": "string",
           "maxLength": 2000
+        },
+        "due": {
+          "type": "string",
+          "maxLength": 64
         },
         "completedAt": {
           "type": "string",

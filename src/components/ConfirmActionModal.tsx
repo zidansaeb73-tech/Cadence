@@ -116,11 +116,13 @@ export function ConfirmActionModal({
       ? 'daily_life'
       : currentCategory;
   const isDailyLife = currentLockedCategory === 'daily_life';
+  const canChooseNoTiming = Boolean(draft.allowNoTiming);
   const includeTask =
     isStudyTaskLocked || isDailyTaskLocked ? false : Boolean(task);
-  const includeCalendar = isDailyLife
-    ? draft.includeCalendar !== false
-    : Boolean(cal);
+  const includeCalendar =
+    isDailyLife && canChooseNoTiming
+      ? draft.includeCalendar !== false
+      : Boolean(cal);
   const showTimeFields = includeCalendar && (!isDailyLife || !cal?.isReminder);
 
   const activeWorkType: StudyWorkType = isAssignmentLocked
@@ -226,7 +228,8 @@ export function ConfirmActionModal({
             ctx.matchedModule
           )
         : GENERAL_EVENT_COLOR_ID;
-    const nextIncludeCal = isStudy ? true : draft.includeCalendar !== false;
+    const nextIncludeCal =
+      isStudy || !canChooseNoTiming ? true : draft.includeCalendar !== false;
 
     setDraft({
       ...draft,
@@ -500,7 +503,7 @@ export function ConfirmActionModal({
 
     onConfirm({
       ...draft,
-      includeCalendar: isDailyLife ? includeCalendar : true,
+      includeCalendar: isDailyLife && canChooseNoTiming ? includeCalendar : true,
       includeTask,
       calendarDraft: includeCalendar
         ? {
@@ -641,8 +644,8 @@ export function ConfirmActionModal({
                       }
                       className="w-full h-10 sm:h-8 px-2.5 sm:px-2 text-[16px] sm:text-xs text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg focus:outline-none focus:border-[#3F5E78]"
                     >
-                      <option value="daily_life">Daily Uni Life</option>
                       <option value="study_uni">Study &amp; Work</option>
+                      <option value="daily_life">Daily Uni Life</option>
                     </select>
                   </div>
                 )}
@@ -755,22 +758,26 @@ export function ConfirmActionModal({
                     </span>
                   </div>
                   <div
-                    className="grid grid-cols-3 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
+                    className={`grid gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg ${
+                      canChooseNoTiming ? 'grid-cols-3' : 'grid-cols-2'
+                    }`}
                     role="group"
                     aria-label="Daily task timing"
                   >
-                    <button
-                      type="button"
-                      data-testid="daily-no-timing-btn"
-                      onClick={() => handleDailyTimingModeChange('none')}
-                      className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
-                        !includeCalendar
-                          ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
-                          : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
-                      }`}
-                    >
-                      No day or time
-                    </button>
+                    {canChooseNoTiming && (
+                      <button
+                        type="button"
+                        data-testid="daily-no-timing-btn"
+                        onClick={() => handleDailyTimingModeChange('none')}
+                        className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                          !includeCalendar
+                            ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
+                            : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                        }`}
+                      >
+                        No day or time
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid="daily-over-day-btn"

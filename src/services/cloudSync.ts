@@ -75,6 +75,7 @@ export interface CloudProfileMeta {
   habitsPausedSince: string | null;
   habitPausedDates: string[];
   dismissedExamIds: string[];
+  progressResetAt?: string;
 }
 
 export interface CloudWorkspaceSnapshot {
@@ -112,6 +113,9 @@ function serializeProfileFields(
       .filter((id) => typeof id === 'string')
       .map((id) => clampStr(id, 128))
       .slice(0, 300),
+    ...(meta.progressResetAt !== undefined
+      ? { progressResetAt: clampStr(meta.progressResetAt, 64) }
+      : {}),
     migratedFromLocal: true,
   };
 }
@@ -236,6 +240,7 @@ function serializeTaskHistoryFields(uid: string, entry: TaskHistoryEntry) {
     workType,
     subjectId: clampStr(entry.subjectId, 128),
     notes: clampStr(entry.notes, 2000),
+    ...(entry.due !== undefined ? { due: clampStr(entry.due, 64) } : {}),
     completedAt: clampStr(entry.completedAt, 64),
   };
 }
@@ -313,6 +318,7 @@ function deserializeTaskHistory(data: DocumentData): TaskHistoryEntry {
     workType: data.workType ? (data.workType as TaskHistoryEntry['workType']) : undefined,
     subjectId: data.subjectId ? String(data.subjectId) : undefined,
     notes: data.notes ? String(data.notes) : undefined,
+    ...(typeof data.due === 'string' ? { due: data.due } : {}),
     completedAt: String(data.completedAt ?? ''),
   };
 }
@@ -325,6 +331,7 @@ export function buildProfileFingerprint(meta: CloudProfileMeta): string {
     habitsPausedSince: meta.habitsPausedSince ?? '',
     habitPausedDates: meta.habitPausedDates,
     dismissedExamIds: meta.dismissedExamIds,
+    progressResetAt: meta.progressResetAt ?? '',
   });
 }
 
@@ -509,6 +516,9 @@ export async function writeProfileUpdate(
       habitsPausedSince: full.habitsPausedSince,
       habitPausedDates: full.habitPausedDates,
       dismissedExamIds: full.dismissedExamIds,
+      ...(full.progressResetAt !== undefined
+        ? { progressResetAt: full.progressResetAt }
+        : {}),
       migratedFromLocal: full.migratedFromLocal,
       updatedAt: serverTimestamp(),
     });
@@ -638,6 +648,34 @@ export function stripImmutableFields(
   return copy;
 }
 
+export async function deleteTaskHistoryDocs(
+  uid: string,
+  entryIds: string[]
+): Promise<void> {
+  const uniqueDocIds = Array.from(
+    new Set(entryIds.filter(Boolean).map((id) => toFirestoreDocId(id)))
+  );
+  if (uniqueDocIds.length === 0) return;
+  const basePath = `users/${uid}/taskHistory`;
+
+  try {
+    if (uniqueDocIds.length === 1) {
+      await deleteDoc(doc(db, 'users', uid, 'taskHistory', uniqueDocIds[0]));
+      return;
+    }
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < uniqueDocIds.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const docId of uniqueDocIds.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(doc(db, 'users', uid, 'taskHistory', docId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, basePath);
+  }
+}
+
 // ---------- Live onSnapshot Subscriptions ----------
 
 export interface CloudSyncCallbacks {
@@ -679,6 +717,8 @@ export function subscribeToCloudWorkspace(
           dismissedExamIds: Array.isArray(data.dismissedExamIds)
             ? data.dismissedExamIds.map(String)
             : [],
+          progressResetAt:
+            typeof data.progressResetAt === 'string' ? data.progressResetAt : '',
         });
       },
       (error) => {

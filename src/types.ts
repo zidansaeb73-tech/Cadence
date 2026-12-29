@@ -71,6 +71,7 @@ export interface TaskHistoryEntry {
   workType?: StudyWorkType;
   subjectId?: string;
   notes?: string;
+  due?: string; // Scheduled ISO due date ('' when explicitly unscheduled; undefined for legacy entries)
   completedAt: string;
 }
 
@@ -142,6 +143,7 @@ export interface PendingConfirmation {
     | 'general';
   isMoreOptions?: boolean;
   hideDragOption?: boolean;
+  allowNoTiming?: boolean;
   includeCalendar?: boolean;
   includeTask?: boolean;
   calendarDraft?: {

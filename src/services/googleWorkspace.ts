@@ -647,6 +647,35 @@ export async function toggleGoogleTask(
   }
 }
 
+export async function updateGoogleTaskDue(
+  accessToken: string,
+  listId: string,
+  taskId: string,
+  dueDate: string
+): Promise<void> {
+  const dueIso = dueDate.trim() ? `${dueDate.trim()}T00:00:00.000Z` : null;
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      listId
+    )}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ due: dueIso }),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    throw new Error(`Could not update task due date (${res.status}).`);
+  }
+}
+
 export async function deleteGoogleTask(
   accessToken: string,
   listId: string,

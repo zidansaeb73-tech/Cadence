@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Check, History, X } from 'lucide-react';
+import { Check, History, Trash2, X } from 'lucide-react';
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type { AcademicModule, TaskHistoryEntry } from '../types';
 import { getSubjectWorkHex, matchSubjectInModules } from '../utils/schedule';
@@ -9,6 +9,7 @@ interface TaskHistoryModalProps {
   entries: TaskHistoryEntry[];
   modules: AcademicModule[];
   onClose: () => void;
+  onDeleteEntry?: (entry: TaskHistoryEntry) => void;
 }
 
 function formatHistoryShortDate(iso: string): string {
@@ -22,6 +23,7 @@ export function TaskHistoryModal({
   entries,
   modules,
   onClose,
+  onDeleteEntry,
 }: TaskHistoryModalProps) {
   useEffect(() => {
     if (!isOpen) return;
@@ -98,7 +100,7 @@ export function TaskHistoryModal({
                 return (
                   <li
                     key={`${entry.id}-${entry.completedAt}`}
-                    className="flex items-center gap-2.5 py-2 min-w-0 transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#171B25] -mx-2 px-2 rounded-md"
+                    className="group flex items-center gap-2.5 py-2 min-w-0 transition-colors hover:bg-[#FAFAFA] dark:hover:bg-[#171B25] -mx-2 px-2 rounded-md"
                   >
                     {isStudy ? (
                       <WorkTypeIcon
@@ -122,6 +124,16 @@ export function TaskHistoryModal({
                       {shortCode && <span>{shortCode}</span>}
                       {shortCode && dateLabel && <span aria-hidden="true">·</span>}
                       {dateLabel && <span>{dateLabel}</span>}
+                      {onDeleteEntry && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteEntry(entry)}
+                          aria-label={`Delete "${entry.title}" from history`}
+                          className="h-6 w-6 ml-0.5 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#8B8B96] opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   </li>
                 );

@@ -300,6 +300,10 @@ export function normalizeParsedCanvasAssignment(
 export function toLocalDateKey(dateOrIso: Date | string): string {
   if (typeof dateOrIso === 'string') {
     if (/^\d{4}-\d{2}-\d{2}$/.test(dateOrIso)) return dateOrIso;
+    const utcMidnightMatch = /^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z$/.exec(
+      dateOrIso.trim()
+    );
+    if (utcMidnightMatch) return utcMidnightMatch[1];
     const dt = new Date(dateOrIso);
     if (Number.isNaN(dt.getTime())) return dateOrIso.slice(0, 10);
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
@@ -483,6 +487,289 @@ export function getHabitMonthWeekWindow(
     dates,
   };
 }
+
+export interface HabitMonthWeekGroup {
+  weekNumber: 1 | 2 | 3 | 4 | 5;
+  dates: Date[];
+}
+
+/**
+ * Safely shifts a calendar (year, monthIndex) pair by any integer month delta.
+ */
+export function shiftMonth(
+  year: number,
+  monthIndex: number,
+  delta: number
+): { year: number; monthIndex: number } {
+  const total = year * 12 + monthIndex + Math.trunc(delta);
+  const nextYear = Math.floor(total / 12);
+  const nextMonthIndex = ((total % 12) + 12) % 12;
+  return { year: nextYear, monthIndex: nextMonthIndex };
+}
+
+/**
+ * Groups every real calendar day of a month into Weeks 1–4 (7 days each)
+ * plus an optional Week 5 (days 29–31 / 29–30 / leap Feb 29, omitted in 28-day Feb).
+ */
+export function getHabitMonthWeeks(
+  year: number,
+  monthIndex: number
+): HabitMonthWeekGroup[] {
+  const totalDays = getDaysInMonth(year, monthIndex);
+  const groups: HabitMonthWeekGroup[] = [];
+  for (let weekNumber = 1 as 1 | 2 | 3 | 4 | 5; weekNumber <= 5; weekNumber = (weekNumber + 1) as 1 | 2 | 3 | 4 | 5) {
+    const startDay = (weekNumber - 1) * 7 + 1;
+    if (startDay > totalDays) break;
+    const endDay = Math.min(weekNumber * 7, totalDays);
+    const dates: Date[] = [];
+    for (let d = startDay; d <= endDay; d += 1) {
+      dates.push(new Date(year, monthIndex, d, 12, 0, 0));
+    }
+    groups.push({ weekNumber, dates });
+  }
+  return groups;
+}
+
+/**
+ * Updates a habit's default repeating weekdays and clears per-date overrides
+ * for that weekday from the start of the edited month onward so the entire
+ * repeating pattern (including future months & Week 5) stays consistent.
+ */
+export function buildHabitWeekdayToggleUpdate(
+  habit: HabitItem,
+  weekday: number,
+  nextScheduled: boolean,
+  currentOverrides: HabitScheduleOverridesMap,
+  fromYear: number,
+  fromMonthIndex: number
+): { days: number[]; overrides: HabitScheduleOverridesMap } {
+  const nextDays = nextScheduled
+    ? Array.from(new Set([...habit.days, weekday])).sort((a, b) => a - b)
+    : habit.days.filter((d) => d !== weekday);
+
+  const monthStartKey = `${fromYear}-${String(fromMonthIndex + 1).padStart(2, '0')}-01`;
+  const prefix = `${habit.id}|`;
+  const nextOverrides: HabitScheduleOverridesMap = {};
+  for (const [key, val] of Object.entries(currentOverrides)) {
+    if (key.startsWith(prefix)) {
+      const dateKey = key.slice(prefix.length);
+      if (dateKey >= monthStartKey && parseLocalDateKey(dateKey).getDay() === weekday) {
+        continue;
+      }
+    }
+    nextOverrides[key] = val;
+  }
+
+  return { days: nextDays, overrides: nextOverrides };
+}
+
+/**
+ * Duplicates a source month's effective habit schedule into the following month:
+ * - Weeks 1–4 match by (weekNumber, weekday) so each weekday keeps its slot.
+ * - Week 5 (days 29–31, variable length or absent in 28-day Feb) copies the
+ *   source month's Week 5 weekday when available, otherwise falls back to the
+ *   habit's repeating weekday majority across Weeks 1–4 (>= 3 of 4 weeks).
+ */
+export function copyHabitMonthPatternToNextMonth(
+  habits: HabitItem[],
+  currentOverrides: HabitScheduleOverridesMap,
+  sourceYear: number,
+  sourceMonthIndex: number
+): { targetYear: number; targetMonthIndex: number; overrides: HabitScheduleOverridesMap } {
+  const { year: targetYear, monthIndex: targetMonthIndex } = shiftMonth(
+    sourceYear,
+    sourceMonthIndex,
+    1
+  );
+  const sourceWeeks = getHabitMonthWeeks(sourceYear, sourceMonthIndex);
+  const targetWeeks = getHabitMonthWeeks(targetYear, targetMonthIndex);
+  const targetPrefix = `${targetYear}-${String(targetMonthIndex + 1).padStart(2, '0')}-`;
+
+  // Start by removing any existing overrides in the target month so copy is deterministic
+  const nextOverrides: HabitScheduleOverridesMap = {};
+  for (const [key, val] of Object.entries(currentOverrides)) {
+    const sep = key.lastIndexOf('|');
+    if (sep > 0 && key.slice(sep + 1).startsWith(targetPrefix)) {
+      continue;
+    }
+    nextOverrides[key] = val;
+  }
+
+  for (const habit of habits) {
+    const weekDaySlot = new Map<string, boolean>();
+    const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
+
+    for (const wk of sourceWeeks) {
+      for (const dt of wk.dates) {
+        const wd = dt.getDay();
+        const scheduled = isHabitScheduledOnDate(habit, dt, currentOverrides);
+        weekDaySlot.set(`${wk.weekNumber}:${wd}`, scheduled);
+        if (wk.weekNumber <= 4 && scheduled) {
+          weekdayCounts[wd] += 1;
+        }
+      }
+    }
+
+    for (const wk of targetWeeks) {
+      for (const dt of wk.dates) {
+        const wd = dt.getDay();
+        const baseScheduled = habit.days.includes(wd);
+        let desired: boolean;
+        if (wk.weekNumber <= 4) {
+          desired = weekDaySlot.get(`${wk.weekNumber}:${wd}`) ?? baseScheduled;
+        } else if (weekDaySlot.has(`5:${wd}`)) {
+          desired = weekDaySlot.get(`5:${wd}`)!;
+        } else {
+          desired = weekdayCounts[wd] >= 3;
+        }
+        if (desired !== baseScheduled) {
+          nextOverrides[getHabitScheduleOverrideKey(habit.id, toLocalDateKey(dt))] =
+            desired;
+        }
+      }
+    }
+  }
+
+  return { targetYear, targetMonthIndex, overrides: nextOverrides };
+}
+
+/**
+ * Toggles a single habit date override and automatically duplicates that habit's
+ * effective month pattern into the next month (handling unequal Week 5 via
+ * source Week 5 weekday when available, otherwise majority >= 3 of Weeks 1–4).
+ * Redundant overrides matching the habit's repeating weekday default are pruned.
+ */
+export function buildHabitDateToggleWithAutoSync(
+  habit: HabitItem,
+  dateKey: string,
+  nextScheduled: boolean,
+  currentOverrides: HabitScheduleOverridesMap
+): HabitScheduleOverridesMap {
+  const editedDate = parseLocalDateKey(dateKey);
+  const sourceYear = editedDate.getFullYear();
+  const sourceMonthIndex = editedDate.getMonth();
+  const editedWeekday = editedDate.getDay();
+
+  // First apply the single-date edit cleanly (prune if matching default weekday rule)
+  const workingOverrides: HabitScheduleOverridesMap = { ...currentOverrides };
+  const editKey = getHabitScheduleOverrideKey(habit.id, dateKey);
+  if (nextScheduled === habit.days.includes(editedWeekday)) {
+    delete workingOverrides[editKey];
+  } else {
+    workingOverrides[editKey] = nextScheduled;
+  }
+
+  // Automatically sync just this habit's month pattern into the next month
+  const { year: targetYear, monthIndex: targetMonthIndex } = shiftMonth(
+    sourceYear,
+    sourceMonthIndex,
+    1
+  );
+  const sourceWeeks = getHabitMonthWeeks(sourceYear, sourceMonthIndex);
+  const targetWeeks = getHabitMonthWeeks(targetYear, targetMonthIndex);
+  const habitPrefix = `${habit.id}|`;
+  const targetPrefix = `${targetYear}-${String(targetMonthIndex + 1).padStart(2, '0')}-`;
+
+  const nextOverrides: HabitScheduleOverridesMap = {};
+  for (const [key, val] of Object.entries(workingOverrides)) {
+    if (key.startsWith(habitPrefix) && key.slice(habitPrefix.length).startsWith(targetPrefix)) {
+      continue;
+    }
+    nextOverrides[key] = val;
+  }
+
+  const weekDaySlot = new Map<string, boolean>();
+  const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
+
+  for (const wk of sourceWeeks) {
+    for (const dt of wk.dates) {
+      const wd = dt.getDay();
+      const scheduled = isHabitScheduledOnDate(habit, dt, workingOverrides);
+      weekDaySlot.set(`${wk.weekNumber}:${wd}`, scheduled);
+      if (wk.weekNumber <= 4 && scheduled) {
+        weekdayCounts[wd] += 1;
+      }
+    }
+  }
+
+  for (const wk of targetWeeks) {
+    for (const dt of wk.dates) {
+      const wd = dt.getDay();
+      const baseScheduled = habit.days.includes(wd);
+      let desired: boolean;
+      if (wk.weekNumber <= 4) {
+        desired = weekDaySlot.get(`${wk.weekNumber}:${wd}`) ?? baseScheduled;
+      } else if (weekDaySlot.has(`5:${wd}`)) {
+        desired = weekDaySlot.get(`5:${wd}`)!;
+      } else {
+        desired = weekdayCounts[wd] >= 3;
+      }
+      if (desired !== baseScheduled) {
+        nextOverrides[getHabitScheduleOverrideKey(habit.id, toLocalDateKey(dt))] = desired;
+      }
+    }
+  }
+
+  return nextOverrides;
+}
+
+/**
+ * Shifts a local YYYY-MM-DD key by an integer number of days without UTC drift.
+ */
+export function shiftDateKey(dateKey: string, daysDelta: number): string {
+  const dt = parseLocalDateKey(dateKey);
+  dt.setDate(dt.getDate() + Math.trunc(daysDelta));
+  return toLocalDateKey(dt);
+}
+
+/**
+ * Returns true during the end-of-day review window (21:00 or later local time).
+ */
+export function isEndOfDayReviewWindow(now: Date = new Date()): boolean {
+  return now.getHours() >= 21;
+}
+
+/**
+ * Returns true when an uncompleted task has an assigned due date strictly before todayKey.
+ * Unscheduled tasks (no due date) are never overdue.
+ */
+export function isTaskOverdue(
+  task: Pick<TodoTaskItem, 'completed' | 'due'>,
+  todayKey: string
+): boolean {
+  if (task.completed) return false;
+  if (!task.due || !task.due.trim()) return false;
+  return toLocalDateKey(task.due) < todayKey;
+}
+
+/**
+ * Collects uncompleted scheduled tasks that should appear in the missed/overdue review popup:
+ * - Always includes tasks whose due date is strictly before todayKey.
+ * - During the end-of-day window (>= 21:00 local time), also includes tasks due todayKey.
+ * Unscheduled and completed tasks are excluded. Sorted oldest due date first.
+ */
+export function getOverdueReviewTasks(
+  tasks: TodoTaskItem[],
+  todayKey: string,
+  now: Date = new Date()
+): TodoTaskItem[] {
+  const includeToday = isEndOfDayReviewWindow(now);
+  return tasks
+    .filter((task) => {
+      if (task.completed) return false;
+      if (!task.due || !task.due.trim()) return false;
+      const dueKey = toLocalDateKey(task.due);
+      if (dueKey < todayKey) return true;
+      return includeToday && dueKey === todayKey;
+    })
+    .sort((a, b) => {
+      const aKey = toLocalDateKey(a.due!);
+      const bKey = toLocalDateKey(b.due!);
+      if (aKey !== bKey) return aKey.localeCompare(bKey);
+      return a.title.localeCompare(b.title);
+    });
+}
+
 
 export interface PositionedCalendarEvent {
   event: CalendarEventItem;
@@ -2008,28 +2295,59 @@ export function isAssignmentVisibleInUpcoming(
  */
 export function syncCompletedTasksToHistory(
   tasks: TodoTaskItem[],
-  existingHistory: TaskHistoryEntry[]
+  existingHistory: TaskHistoryEntry[],
+  excludedIds?: Set<string>
 ): TaskHistoryEntry[] {
   const byId = new Map<string, TaskHistoryEntry>();
+  let changed = false;
+
   for (const entry of existingHistory) {
+    if (excludedIds?.has(entry.id)) {
+      changed = true;
+      continue;
+    }
     byId.set(entry.id, entry);
   }
 
   for (const task of tasks) {
+    if (excludedIds?.has(task.id)) {
+      if (byId.delete(task.id)) changed = true;
+      continue;
+    }
     if (task.completed) {
-      byId.set(task.id, {
-        id: task.id,
-        title: task.title,
-        category: task.category,
-        workType: task.workType,
-        subjectId: task.subjectId,
-        notes: task.notes,
-        completedAt: task.completedAt || task.updatedAt || new Date().toISOString(),
-      });
+      const normalizedDue = task.due && task.due.trim().length > 0 ? task.due.trim() : '';
+      const nextCompletedAt =
+        task.completedAt || task.updatedAt || new Date().toISOString();
+      const prev = byId.get(task.id);
+      if (
+        !prev ||
+        prev.title !== task.title ||
+        prev.category !== task.category ||
+        prev.workType !== task.workType ||
+        prev.subjectId !== task.subjectId ||
+        prev.notes !== task.notes ||
+        prev.due !== normalizedDue ||
+        prev.completedAt !== nextCompletedAt
+      ) {
+        byId.set(task.id, {
+          id: task.id,
+          title: task.title,
+          category: task.category,
+          workType: task.workType,
+          subjectId: task.subjectId,
+          notes: task.notes,
+          due: normalizedDue,
+          completedAt: nextCompletedAt,
+        });
+        changed = true;
+      }
     } else if (byId.has(task.id)) {
       byId.delete(task.id);
+      changed = true;
     }
   }
+
+  if (!changed) return existingHistory;
 
   return Array.from(byId.values()).sort((a, b) => {
     const tb = new Date(b.completedAt).getTime();
@@ -2039,21 +2357,45 @@ export function syncCompletedTasksToHistory(
 }
 
 /**
+ * Removes deleted task or assignment history IDs from the archived history list,
+ * returning the original reference if nothing matched.
+ */
+export function removeTaskIdsFromHistory(
+  existingHistory: TaskHistoryEntry[],
+  removedIds: Iterable<string>
+): TaskHistoryEntry[] {
+  const removeSet = new Set(removedIds);
+  if (removeSet.size === 0) return existingHistory;
+  const filtered = existingHistory.filter((entry) => !removeSet.has(entry.id));
+  return filtered.length === existingHistory.length ? existingHistory : filtered;
+}
+
+/**
  * Synchronizes submitted assignments into the persistent History archive
  * alongside completed tasks (removing entries when unchecked).
  */
 export function syncCompletedAssignmentsToHistory(
   assignments: CanvasAssignmentItem[],
-  existingHistory: TaskHistoryEntry[]
+  existingHistory: TaskHistoryEntry[],
+  excludedIds?: Set<string>
 ): TaskHistoryEntry[] {
   const byId = new Map<string, TaskHistoryEntry>();
+  let changed = false;
+
   for (const entry of existingHistory) {
+    if (excludedIds?.has(entry.id)) {
+      changed = true;
+      continue;
+    }
     byId.set(entry.id, entry);
   }
 
-  let changed = false;
   for (const item of assignments) {
     const histId = `assign-hist-${item.id}`;
+    if (excludedIds?.has(histId)) {
+      if (byId.delete(histId)) changed = true;
+      continue;
+    }
     if (item.submitted) {
       const nextCompletedAt = item.submittedAt || new Date().toISOString();
       const prev = byId.get(histId);
@@ -2996,9 +3338,17 @@ export function computeWeeklyProgress(
   tasks: TodoTaskItem[],
   history: TaskHistoryEntry[],
   assignments: CanvasAssignmentItem[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  resetAt?: string | null
 ): WeeklyProgressSummary {
   const todayKey = toLocalDateKey(now);
+  const resetMs = resetAt && resetAt.trim().length > 0 ? new Date(resetAt).getTime() : NaN;
+  const hasReset = !Number.isNaN(resetMs);
+  const isAtOrBeforeReset = (raw?: string | null): boolean => {
+    if (!hasReset || !raw) return false;
+    const ms = new Date(raw).getTime();
+    return !Number.isNaN(ms) && ms <= resetMs;
+  };
   const buckets = new Map<string, DailyProgressPoint>();
 
   for (const dt of weekDates) {
@@ -3029,18 +3379,24 @@ export function computeWeeklyProgress(
 
   for (const task of tasks) {
     seenTaskIds.add(task.id);
+    const hasDueDate = Boolean(task.due && task.due.trim().length > 0);
+    if (!hasDueDate) continue;
     if (task.completed) {
-      const dateSource = task.completedAt || task.due || task.updatedAt;
-      const dateKey = dateSource ? toLocalDateKey(dateSource) : todayKey;
+      if (isAtOrBeforeReset(task.completedAt || task.updatedAt || task.due)) continue;
+      const dateSource = task.completedAt || task.due;
+      const dateKey = dateSource ? toLocalDateKey(dateSource) : null;
       increment(dateKey, true);
     } else {
-      const dateKey = task.due ? toLocalDateKey(task.due) : todayKey;
+      const dateKey = toLocalDateKey(task.due!);
       increment(dateKey, false);
     }
   }
 
   for (const entry of history) {
     if (seenTaskIds.has(entry.id)) continue;
+    // Skip tasks explicitly recorded as unscheduled (no date or time assigned)
+    if (entry.due !== undefined && entry.due.trim().length === 0) continue;
+    if (isAtOrBeforeReset(entry.completedAt)) continue;
     if (entry.id.startsWith('assign-hist-')) {
       const origId = entry.id.slice('assign-hist-'.length);
       if (activeAssignmentIds.has(origId)) continue;
@@ -3054,6 +3410,7 @@ export function computeWeeklyProgress(
     const status = resolveAssignmentCompletion(assignment, tasks, history);
     if (status.isCompleted) {
       const dateSource = status.completedAt || assignment.submittedAt || assignment.dueAt;
+      if (isAtOrBeforeReset(dateSource)) continue;
       if (dateSource) {
         increment(toLocalDateKey(dateSource), true);
       }
@@ -3083,6 +3440,167 @@ export function computeWeeklyProgress(
     totalCompleted,
     totalItems,
     percentage,
+  };
+}
+
+export interface ProgressHistoryWeekdayStat {
+  weekday: number;
+  label: string;
+  fullLabel: string;
+  completed: number;
+  missed: number;
+  total: number;
+  completionRate: number | null;
+}
+
+export interface ProgressHistorySummary {
+  totalCompleted: number;
+  totalMissed: number;
+  totalEvaluated: number;
+  completionRate: number | null;
+  avgMissedPerDay: number | null;
+  avgMissedPerWeek: number | null;
+  weekdays: ProgressHistoryWeekdayStat[];
+}
+
+function getIsoWeekBucketKey(dateKey: string): string {
+  const dt = parseLocalDateKey(dateKey);
+  if (!dt) return dateKey;
+  dt.setDate(dt.getDate() - dt.getDay());
+  return toLocalDateKey(dt);
+}
+
+/**
+ * Computes completion rate, missed counts, daily/weekly miss averages,
+ * and Sun–Sat breakdown from scheduled tasks, history, and assignments.
+ * Unscheduled tasks (no due date) and items at/before `resetAt` are excluded.
+ */
+export function computeProgressHistoryStats(
+  tasks: TodoTaskItem[],
+  history: TaskHistoryEntry[],
+  assignments: CanvasAssignmentItem[],
+  now: Date = new Date(),
+  resetAt?: string | null
+): ProgressHistorySummary {
+  const todayKey = toLocalDateKey(now);
+  const resetMs = resetAt && resetAt.trim().length > 0 ? new Date(resetAt).getTime() : NaN;
+  const hasReset = !Number.isNaN(resetMs);
+  const resetDateKey = hasReset ? toLocalDateKey(resetAt!) : null;
+  const isAtOrBeforeReset = (raw?: string | null): boolean => {
+    if (!hasReset || !raw) return false;
+    const ms = new Date(raw).getTime();
+    return !Number.isNaN(ms) && ms <= resetMs;
+  };
+  const isDueBeforeReset = (dateKey: string | null): boolean => {
+    if (!resetDateKey || !dateKey) return false;
+    return dateKey < resetDateKey;
+  };
+
+  const weekdayBuckets = Array.from({ length: 7 }, (_, weekday) => ({
+    weekday,
+    label: WEEKDAY_LABELS[weekday],
+    fullLabel: WEEKDAY_FULL_LABELS[weekday],
+    completed: 0,
+    missed: 0,
+  }));
+  const activePastDayKeys = new Set<string>();
+  const activePastWeekKeys = new Set<string>();
+
+  let totalCompleted = 0;
+  let totalMissed = 0;
+
+  const recordItem = (dateKey: string | null, isCompleted: boolean) => {
+    if (!dateKey) return;
+    const dt = parseLocalDateKey(dateKey);
+    if (!dt) return;
+    const wd = dt.getDay();
+    if (isCompleted) {
+      totalCompleted += 1;
+      weekdayBuckets[wd].completed += 1;
+      if (dateKey <= todayKey) {
+        activePastDayKeys.add(dateKey);
+        activePastWeekKeys.add(getIsoWeekBucketKey(dateKey));
+      }
+    } else if (dateKey < todayKey && !isDueBeforeReset(dateKey)) {
+      // Only count incomplete scheduled items as missed once their day has passed
+      // and ignore items due before the user's last reset date.
+      totalMissed += 1;
+      weekdayBuckets[wd].missed += 1;
+      activePastDayKeys.add(dateKey);
+      activePastWeekKeys.add(getIsoWeekBucketKey(dateKey));
+    }
+  };
+
+  const seenTaskIds = new Set<string>();
+  const activeAssignmentIds = new Set(assignments.map((a) => a.id));
+
+  for (const task of tasks) {
+    seenTaskIds.add(task.id);
+    const hasDueDate = Boolean(task.due && task.due.trim().length > 0);
+    if (!hasDueDate) continue;
+    if (task.completed) {
+      if (isAtOrBeforeReset(task.completedAt || task.updatedAt || task.due)) continue;
+      recordItem(toLocalDateKey(task.completedAt || task.due!), true);
+    } else {
+      recordItem(toLocalDateKey(task.due!), false);
+    }
+  }
+
+  for (const entry of history) {
+    if (seenTaskIds.has(entry.id)) continue;
+    if (entry.due !== undefined && entry.due.trim().length === 0) continue;
+    if (isAtOrBeforeReset(entry.completedAt)) continue;
+    if (entry.id.startsWith('assign-hist-')) {
+      const origId = entry.id.slice('assign-hist-'.length);
+      if (activeAssignmentIds.has(origId)) continue;
+    }
+    if (entry.completedAt) {
+      recordItem(toLocalDateKey(entry.completedAt), true);
+    }
+  }
+
+  for (const assignment of assignments) {
+    const status = resolveAssignmentCompletion(assignment, tasks, history);
+    if (status.isCompleted) {
+      const dateSource = status.completedAt || assignment.submittedAt || assignment.dueAt;
+      if (isAtOrBeforeReset(dateSource)) continue;
+      if (dateSource) {
+        recordItem(toLocalDateKey(dateSource), true);
+      }
+    } else if (assignment.dueAt) {
+      recordItem(toLocalDateKey(assignment.dueAt), false);
+    }
+  }
+
+  const totalEvaluated = totalCompleted + totalMissed;
+  const completionRate =
+    totalEvaluated > 0 ? Math.round((totalCompleted / totalEvaluated) * 100) : null;
+  const avgMissedPerDay =
+    activePastDayKeys.size > 0
+      ? Math.round((totalMissed / activePastDayKeys.size) * 10) / 10
+      : null;
+  const avgMissedPerWeek =
+    activePastWeekKeys.size > 0
+      ? Math.round((totalMissed / activePastWeekKeys.size) * 10) / 10
+      : null;
+
+  const weekdays = weekdayBuckets.map((b) => {
+    const total = b.completed + b.missed;
+    return {
+      ...b,
+      total,
+      completionRate: total > 0 ? Math.round((b.completed / total) * 100) : null,
+    };
+  });
+
+  return {
+    totalCompleted,
+    totalMissed,
+    totalEvaluated,
+    completionRate,
+    avgMissedPerDay,
+    avgMissedPerWeek,
+    weekdays,
   };
 }
 

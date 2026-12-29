@@ -83,6 +83,7 @@ service cloud.firestore {
         data.habitsPausedSince.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2})?$') &&
         isValidStringArray(data.habitPausedDates, 500) &&
         isValidStringArray(data.dismissedExamIds, 300) &&
+        (!('progressResetAt' in data) || isBoundedString(data.progressResetAt, 0, 64)) &&
         data.migratedFromLocal is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -198,6 +199,7 @@ service cloud.firestore {
         isBoundedString(data.subjectId, 0, 128) &&
         isBoundedString(data.notes, 0, 2000) &&
         isBoundedString(data.completedAt, 0, 64) &&
+        (!('due' in data) || isBoundedString(data.due, 0, 64)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -217,7 +219,7 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'ownerId', 'email', 'displayName', 'hasCustomPastedCanvas',
           'habitsPausedSince', 'habitPausedDates', 'dismissedExamIds',
-          'migratedFromLocal', 'createdAt', 'updatedAt'
+          'progressResetAt', 'migratedFromLocal', 'createdAt', 'updatedAt'
         ]) &&
         isValidUserProfile(incoming(), userId) &&
         hasValidTimestampsOnCreate(incoming());
@@ -231,7 +233,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'email', 'displayName', 'hasCustomPastedCanvas',
             'habitsPausedSince', 'habitPausedDates', 'dismissedExamIds',
-            'migratedFromLocal', 'updatedAt'
+            'progressResetAt', 'migratedFromLocal', 'updatedAt'
           ]) ||
           // Action: Toggle habit pause state
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -240,6 +242,10 @@ service cloud.firestore {
           // Action: Dismiss exams
           incoming().diff(existing()).affectedKeys().hasOnly([
             'dismissedExamIds', 'updatedAt'
+          ]) ||
+          // Action: Reset weekly progress baseline
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'progressResetAt', 'updatedAt'
           ])
         );
 
@@ -493,7 +499,7 @@ service cloud.firestore {
           ]) &&
           incoming().keys().hasOnly([
             'ownerId', 'id', 'title', 'category', 'workType', 'subjectId',
-            'notes', 'completedAt', 'createdAt', 'updatedAt'
+            'notes', 'due', 'completedAt', 'createdAt', 'updatedAt'
           ]) &&
           isValidTaskHistory(incoming(), userId) &&
           hasValidTimestampsOnCreate(incoming()) &&
@@ -505,7 +511,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           hasValidTimestampsOnUpdate(incoming()) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'category', 'workType', 'subjectId', 'notes',
+              'title', 'category', 'workType', 'subjectId', 'notes', 'due',
               'completedAt', 'updatedAt'
             ])
           );

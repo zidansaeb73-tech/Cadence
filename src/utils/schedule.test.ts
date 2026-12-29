@@ -1273,6 +1273,7 @@ test('computeWeeklyProgress aggregates tasks, history, and assignments without d
       title: 'Finish reading',
       completed: true,
       completedAt: '2026-12-21T15:00:00',
+      due: '2026-12-21T15:00:00',
       category: 'daily_life' as const,
       source: 'preview' as const,
       updatedAt: '2026-12-21T15:00:00',
@@ -1281,6 +1282,7 @@ test('computeWeeklyProgress aggregates tasks, history, and assignments without d
       id: 't-open',
       title: 'Buy oats',
       completed: false,
+      due: '2026-12-22T09:00:00',
       category: 'daily_life' as const,
       source: 'preview' as const,
       updatedAt: '2026-12-22T09:00:00',
@@ -1356,6 +1358,454 @@ test('computeWeeklyProgress aggregates tasks, history, and assignments without d
   assert.equal(summary.days[2].remaining, 1);
   // Thu Dec 24
   assert.equal(summary.days[4].remaining, 1);
+});
+
+test('computeWeeklyProgress excludes unscheduled tasks without a due date', async () => {
+  const { computeWeeklyProgress, getWeekDates } = await import('./schedule');
+  const now = new Date('2026-12-22T12:00:00');
+  const week = getWeekDates(now);
+
+  const tasks = [
+    {
+      id: 't-unscheduled-open',
+      title: 'General task without date or time',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-22T09:00:00',
+    },
+    {
+      id: 't-unscheduled-done',
+      title: 'General task completed without due date',
+      completed: true,
+      completedAt: '2026-12-22T11:00:00',
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-22T09:00:00',
+    },
+    {
+      id: 't-empty-due',
+      title: 'Task with blank whitespace due',
+      completed: false,
+      due: '   ',
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-22T09:00:00',
+    },
+    {
+      id: 't-scheduled',
+      title: 'Scheduled workout',
+      completed: false,
+      due: '2026-12-22T18:00:00',
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-22T09:00:00',
+    },
+  ];
+
+  const summary = computeWeeklyProgress(week, tasks, [], [], now);
+  // Only the scheduled task should count towards the weekly progress bar
+  assert.equal(summary.totalItems, 1);
+  assert.equal(summary.totalCompleted, 0);
+  assert.equal(summary.percentage, 0);
+  assert.equal(summary.days[2].remaining, 1);
+  assert.equal(summary.days[2].total, 1);
+
+  // Every other day of the week must remain at 0 items
+  for (let i = 0; i < 7; i++) {
+    if (i !== 2) {
+      assert.equal(summary.days[i].total, 0);
+      assert.equal(summary.days[i].remaining, 0);
+      assert.equal(summary.days[i].completed, 0);
+    }
+  }
+});
+
+test('deleting a completed task removes it from history and weekly progress, and unscheduled archived tasks stay excluded', async () => {
+  const {
+    computeWeeklyProgress,
+    getWeekDates,
+    removeTaskIdsFromHistory,
+    syncCompletedTasksToHistory,
+  } = await import('./schedule');
+  const now = new Date('2026-12-22T12:00:00');
+  const week = getWeekDates(now);
+
+  const scheduledDone = {
+    id: 't-sched-done',
+    title: 'Submit reflection',
+    completed: true,
+    completedAt: '2026-12-22T10:00:00',
+    due: '2026-12-22T23:59:00',
+    category: 'study_uni' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-22T10:00:00',
+  };
+  const unscheduledDone = {
+    id: 't-unsched-done',
+    title: 'Tidy desk',
+    completed: true,
+    completedAt: '2026-12-22T11:00:00',
+    category: 'daily_life' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-22T11:00:00',
+  };
+
+  const history = syncCompletedTasksToHistory([scheduledDone, unscheduledDone], []);
+  assert.equal(history.find((h) => h.id === 't-sched-done')?.due, '2026-12-22T23:59:00');
+  assert.equal(history.find((h) => h.id === 't-unsched-done')?.due, '');
+
+  // Even when active tasks array is empty (e.g. archived/other device), unscheduled entry is excluded
+  const archivedSummary = computeWeeklyProgress(week, [], history, [], now);
+  assert.equal(archivedSummary.totalCompleted, 1);
+  assert.equal(archivedSummary.totalItems, 1);
+
+  // Deleting the completed scheduled task removes it from history and progress bar
+  const afterDelete = removeTaskIdsFromHistory(history, ['t-sched-done']);
+  assert.equal(afterDelete.some((h) => h.id === 't-sched-done'), false);
+
+  const postDeleteSummary = computeWeeklyProgress(week, [], afterDelete, [], now);
+  assert.equal(postDeleteSummary.totalCompleted, 0);
+  assert.equal(postDeleteSummary.totalItems, 0);
+  assert.equal(postDeleteSummary.percentage, 0);
+
+  // Excluded IDs prevent re-adding a deleted task if a stale task list sync arrives
+  const excluded = new Set(['t-sched-done']);
+  const syncedWithExcluded = syncCompletedTasksToHistory([scheduledDone, unscheduledDone], afterDelete, excluded);
+  assert.equal(syncedWithExcluded.some((h) => h.id === 't-sched-done'), false);
+});
+
+test('toLocalDateKey preserves UTC-midnight Google Tasks due dates so scheduled tasks link accurately to Progress', async () => {
+  const { computeWeeklyProgress, getWeekDates, toLocalDateKey } = await import('./schedule');
+  assert.equal(toLocalDateKey('2026-12-20T00:00:00.000Z'), '2026-12-20');
+  assert.equal(toLocalDateKey('2026-12-29T00:00:00Z'), '2026-12-29');
+
+  const now = new Date('2026-12-22T12:00:00');
+  const week = getWeekDates(now); // Sun Dec 20 – Sat Dec 26
+
+  const googleTasks = [
+    {
+      id: 'gt-sun',
+      title: 'Sunday study block',
+      due: '2026-12-20T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-20T09:00:00.000Z',
+    },
+    {
+      id: 'gt-tue',
+      title: 'Tuesday problem set',
+      due: '2026-12-22T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-22T09:00:00.000Z',
+    },
+  ];
+
+  const summary = computeWeeklyProgress(week, googleTasks, [], [], now);
+  assert.equal(summary.totalItems, 2);
+  assert.equal(summary.days[0].dateKey, '2026-12-20');
+  assert.equal(summary.days[0].remaining, 1);
+  assert.equal(summary.days[2].dateKey, '2026-12-22');
+  assert.equal(summary.days[2].remaining, 1);
+});
+
+test('computeWeeklyProgress resetAt clears pre-reset completions while keeping active open tasks and post-reset completions', async () => {
+  const { computeWeeklyProgress, getWeekDates } = await import('./schedule');
+  const now = new Date('2026-12-22T12:00:00');
+  const week = getWeekDates(now); // Sun Dec 20 – Sat Dec 26
+  const resetAt = '2026-12-22T10:00:00.000Z';
+
+  const tasks = [
+    {
+      id: 't-old-done',
+      title: 'Old completed task',
+      due: '2026-12-21T15:00:00.000Z',
+      completed: true,
+      completedAt: '2026-12-21T16:00:00.000Z',
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-21T16:00:00.000Z',
+    },
+    {
+      id: 't-new-done',
+      title: 'New completed task',
+      due: '2026-12-22T12:00:00.000Z',
+      completed: true,
+      completedAt: '2026-12-22T11:00:00.000Z',
+      category: 'daily_life' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-22T11:00:00.000Z',
+    },
+    {
+      id: 't-open',
+      title: 'Still open scheduled task',
+      due: '2026-12-23T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-21T09:00:00.000Z',
+    },
+  ];
+
+  const history = [
+    {
+      id: 'h-stale',
+      title: 'Stale history item',
+      category: 'study_uni' as const,
+      completedAt: '2026-12-21T12:00:00.000Z',
+    },
+    {
+      id: 'h-after-reset',
+      title: 'Completed after reset',
+      category: 'study_uni' as const,
+      due: '2026-12-22T10:30:00.000Z',
+      completedAt: '2026-12-22T10:45:00.000Z',
+    },
+  ];
+
+  const assignments = [
+    {
+      id: 'a-old-sub',
+      courseId: 'c1',
+      courseName: 'Course',
+      courseCode: 'CS1',
+      title: 'Old submission',
+      dueAt: '2026-12-21T20:00:00.000Z',
+      pointsPossible: 10,
+      htmlUrl: '',
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      submitted: true,
+      submittedAt: '2026-12-21T18:00:00.000Z',
+      personalNote: '',
+      source: 'canvas' as const,
+    },
+  ];
+
+  const summary = computeWeeklyProgress(week, tasks, history, assignments, now, resetAt);
+  assert.equal(summary.totalCompleted, 2);
+  assert.equal(summary.totalItems, 3);
+  assert.equal(summary.percentage, 67);
+});
+
+test('computeProgressHistoryStats tracks completion rate, missed counts, and miss averages excluding today/future and unscheduled items', async () => {
+  const { computeProgressHistoryStats } = await import('./schedule');
+  const now = new Date('2026-12-23T12:00:00'); // Wed Dec 23
+
+  const tasks = [
+    {
+      id: 't-mon-done',
+      title: 'Mon done',
+      due: '2026-12-21T10:00:00.000Z',
+      completed: true,
+      completedAt: '2026-12-21T12:00:00.000Z',
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-21T12:00:00.000Z',
+    },
+    {
+      id: 't-mon-miss',
+      title: 'Mon missed',
+      due: '2026-12-21T00:00:00.000Z',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-21T08:00:00.000Z',
+    },
+    {
+      id: 't-today-open',
+      title: 'Today open (not missed yet)',
+      due: '2026-12-23T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 't-unsched',
+      title: 'Unscheduled open',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-20T08:00:00.000Z',
+    },
+  ];
+
+  const history = [
+    {
+      id: 'h-prev-wk-done',
+      title: 'Last week done',
+      category: 'study_uni' as const,
+      due: '2026-12-15T10:00:00.000Z',
+      completedAt: '2026-12-15T11:00:00.000Z',
+    },
+  ];
+
+  const stats = computeProgressHistoryStats(tasks, history, [], now);
+  assert.equal(stats.totalCompleted, 2);
+  assert.equal(stats.totalMissed, 1);
+  assert.equal(stats.totalEvaluated, 3);
+  assert.equal(stats.completionRate, 67);
+  assert.equal(stats.avgMissedPerDay, 0.5);
+  assert.equal(stats.avgMissedPerWeek, 0.5);
+  assert.equal(stats.weekdays[1].completed, 1);
+  assert.equal(stats.weekdays[1].missed, 1);
+  assert.equal(stats.weekdays[1].completionRate, 50);
+  assert.equal(stats.weekdays[2].completed, 1);
+  assert.equal(stats.weekdays[2].completionRate, 100);
+});
+
+test('computeProgressHistoryStats resetAt clears pre-reset missed tasks and assignments', async () => {
+  const { computeProgressHistoryStats } = await import('./schedule');
+  const now = new Date('2026-12-29T12:00:00');
+  const resetAt = '2026-12-29T10:00:00.000Z';
+
+  const tasks = [
+    {
+      id: 't-mon-miss',
+      title: 'Past missed Mon',
+      due: '2026-12-21T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-21T08:00:00.000Z',
+    },
+    {
+      id: 't-wed-miss',
+      title: 'Past missed Wed',
+      due: '2026-12-23T00:00:00.000Z',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-23T08:00:00.000Z',
+    },
+    {
+      id: 't-fri-done-before',
+      title: 'Done before reset',
+      due: '2026-12-25T10:00:00.000Z',
+      completed: true,
+      completedAt: '2026-12-25T12:00:00.000Z',
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-25T12:00:00.000Z',
+    },
+  ];
+
+  const assignments = [
+    {
+      id: 'a-past-miss',
+      courseId: 'c1',
+      courseName: 'Course',
+      courseCode: 'CS1',
+      title: 'Overdue pre-reset assignment',
+      dueAt: '2026-12-26T20:00:00.000Z',
+      pointsPossible: 10,
+      htmlUrl: '',
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      submitted: false,
+      personalNote: '',
+      source: 'canvas' as const,
+    },
+  ];
+
+  const resetStats = computeProgressHistoryStats(tasks, [], assignments, now, resetAt);
+  assert.equal(resetStats.totalCompleted, 0);
+  assert.equal(resetStats.totalMissed, 0);
+  assert.equal(resetStats.totalEvaluated, 0);
+  assert.equal(resetStats.completionRate, null);
+  assert.equal(resetStats.avgMissedPerDay, null);
+  assert.equal(resetStats.avgMissedPerWeek, null);
+
+  // On the following day, a task due on the reset date itself counts if missed
+  const tomorrow = new Date('2026-12-30T12:00:00');
+  const nextStats = computeProgressHistoryStats(
+    [
+      ...tasks,
+      {
+        id: 't-on-reset-day',
+        title: 'Due on reset day',
+        due: '2026-12-29T00:00:00.000Z',
+        completed: false,
+        category: 'study_uni' as const,
+        source: 'google' as const,
+        updatedAt: '2026-12-29T11:00:00.000Z',
+      },
+    ],
+    [],
+    assignments,
+    tomorrow,
+    resetAt
+  );
+  assert.equal(nextStats.totalMissed, 1);
+  assert.equal(nextStats.totalEvaluated, 1);
+  assert.equal(nextStats.completionRate, 0);
+});
+
+test('getHabitMonthWeeks, buildHabitWeekdayToggleUpdate, and copyHabitMonthPatternToNextMonth handle unequal Week 5 cleanly', async () => {
+  const {
+    getHabitMonthWeeks,
+    buildHabitWeekdayToggleUpdate,
+    copyHabitMonthPatternToNextMonth,
+    isHabitScheduledOnDate,
+  } = await import('./schedule');
+
+  // Dec 2026 (31 days -> 5 weeks, Week 5 = 29, 30, 31)
+  const dec = getHabitMonthWeeks(2026, 11);
+  assert.equal(dec.length, 5);
+  assert.deepEqual(dec[4].dates.map((d) => d.getDate()), [29, 30, 31]);
+
+  // Feb 2027 (28 days -> 4 weeks, no Week 5)
+  const feb27 = getHabitMonthWeeks(2027, 1);
+  assert.equal(feb27.length, 4);
+
+  // Feb 2028 (29 days -> 5 weeks, Week 5 = [29])
+  const feb28 = getHabitMonthWeeks(2028, 1);
+  assert.equal(feb28.length, 5);
+  assert.deepEqual(feb28[4].dates.map((d) => d.getDate()), [29]);
+
+  // Weekday toggle clears same-weekday overrides from the edited month onward, keeps past & other days
+  const habit = { id: 'h-gym', name: 'Gym', days: [] };
+  const initialOverrides = {
+    'h-gym|2026-11-28': false, // past month Saturday (keep)
+    'h-gym|2026-12-05': false, // current month Saturday (clear)
+    'h-gym|2027-01-02': false, // future month Saturday (clear)
+    'h-gym|2026-12-07': true,  // current month Monday (keep)
+  };
+  const updated = buildHabitWeekdayToggleUpdate(habit, 6, true, initialOverrides, 2026, 11);
+  assert.deepEqual(updated.days, [6]);
+  assert.equal(updated.overrides['h-gym|2026-11-28'], false);
+  assert.equal(updated.overrides['h-gym|2026-12-05'], undefined);
+  assert.equal(updated.overrides['h-gym|2027-01-02'], undefined);
+  assert.equal(updated.overrides['h-gym|2026-12-07'], true);
+
+  // Copy Feb 2027 (no Week 5) -> Mar 2027 (Week 5 = Mon 29, Tue 30, Wed 31):
+  // habit-a scheduled Mon on 3 of 4 Feb weeks -> carries to Mar Mon 29!
+  // habit-b scheduled Tue only in Week 2 -> does NOT carry to Mar Tue 30!
+  const customHabits = [
+    { id: 'h-a', name: 'Habit A', days: [] },
+    { id: 'h-b', name: 'Habit B', days: [] },
+  ];
+  const febOverrides = {
+    'h-a|2027-02-01': true, // W1 Mon
+    'h-a|2027-02-08': true, // W2 Mon
+    'h-a|2027-02-15': true, // W3 Mon
+    'h-b|2027-02-09': true, // W2 Tue (one-off)
+  };
+  const copied = copyHabitMonthPatternToNextMonth(customHabits, febOverrides, 2027, 1);
+  assert.equal(copied.targetYear, 2027);
+  assert.equal(copied.targetMonthIndex, 2);
+  // Mar 2027 W1 Mon = Mar 1 (checked), W2 Tue = Mar 9 (checked), W5 Mon = Mar 29 (checked), W5 Tue = Mar 30 (off)
+  assert.equal(isHabitScheduledOnDate(customHabits[0], new Date(2027, 2, 1, 12), copied.overrides), true);
+  assert.equal(isHabitScheduledOnDate(customHabits[0], new Date(2027, 2, 22, 12), copied.overrides), false);
+  assert.equal(isHabitScheduledOnDate(customHabits[0], new Date(2027, 2, 29, 12), copied.overrides), true);
+  assert.equal(isHabitScheduledOnDate(customHabits[1], new Date(2027, 2, 9, 12), copied.overrides), true);
+  assert.equal(isHabitScheduledOnDate(customHabits[1], new Date(2027, 2, 30, 12), copied.overrides), false);
 });
 
 test('buildMonotoneCubicPath handles 0, 1, 2, and multi-point curves cleanly', async () => {
@@ -3583,6 +4033,143 @@ test('General Uni Life tasks can be added without assigning a day or time and st
   assert.equal(isTaskVisibleInActiveList(completedToday, now), true);
   assert.equal(isTaskVisibleInActiveList(completedYesterday, now), false);
 });
+
+test('buildHabitDateToggleWithAutoSync automatically duplicates single-date edits into next month and handles unequal Week 5', async () => {
+  const {
+    buildHabitDateToggleWithAutoSync,
+    isHabitScheduledOnDate,
+    parseLocalDateKey,
+  } = await import('./schedule');
+
+  // Habit scheduled Mon (1), Wed (3), Fri (5)
+  const habit = { id: 'h-gym', name: 'Gym', days: [1, 3, 5] };
+
+  // In Dec 2026: Week 1 is Dec 1–7. Mon Dec 7 (week 1, Mon) is normally ON.
+  // Turn OFF just Dec 7 -> Jan 2027 Week 1 Monday (Jan 4) must automatically turn OFF.
+  const afterDec7Off = buildHabitDateToggleWithAutoSync(habit, '2026-12-07', false, {});
+  assert.equal(
+    isHabitScheduledOnDate(habit, parseLocalDateKey('2026-12-07'), afterDec7Off),
+    false
+  );
+  assert.equal(
+    isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-04'), afterDec7Off),
+    false
+  );
+  // Week 2 Monday (Jan 11) stays ON because Dec Week 2 Monday (Dec 14) is ON.
+  assert.equal(
+    isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-11'), afterDec7Off),
+    true
+  );
+
+  // Turning Dec 7 back ON prunes both redundant overrides automatically.
+  const afterDec7Restored = buildHabitDateToggleWithAutoSync(
+    habit,
+    '2026-12-07',
+    true,
+    afterDec7Off
+  );
+  assert.equal(Object.keys(afterDec7Restored).length, 0);
+
+  // Unequal Week 5 check: Dec 2026 has Tue 29, Wed 30, Thu 31 (no Mon in W5).
+  // Jan 2027 has Fri 29, Sat 30, Sun 31.
+  // Turn OFF Mon in Weeks 1 and 2 (Dec 7, Dec 14) so only 2/4 Mondays are ON -> majority rule false.
+  // Turn OFF Wed in Dec 2026 W1–W2 (Dec 2, Dec 9) -> Dec 30 (W5 Wed) stays ON; Jan has no W5 Wed.
+  // Turn ON Tue ( normally OFF ) in Dec 2026 W1, W2, W3 (Dec 1, Dec 8, Dec 15) -> 3/4 Tuesdays ON.
+  let ov = buildHabitDateToggleWithAutoSync(habit, '2026-12-01', true, {});
+  ov = buildHabitDateToggleWithAutoSync(habit, '2026-12-08', true, ov);
+  ov = buildHabitDateToggleWithAutoSync(habit, '2026-12-15', true, ov);
+  // Jan 2027 Week 1, 2, 3 Tuesdays (Jan 5, Jan 12, Jan 19) are ON; Week 4 (Jan 26) stays OFF
+  assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-05'), ov), true);
+  assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-12'), ov), true);
+  assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-19'), ov), true);
+  assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-26'), ov), false);
+
+  // Dec 2026 Week 5 has Tue 29 (ON), so if Jan had a W5 Tue it would follow source W5.
+  // Jan 2027 Week 5 has Fri 29 (no Fri in Dec W5, repeating majority 4/4 ON) -> stays ON.
+  assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-29'), ov), true);
+});
+
+test('overdue and end-of-day review helpers exclude unscheduled and completed tasks', async () => {
+  const {
+    getOverdueReviewTasks,
+    isEndOfDayReviewWindow,
+    isTaskOverdue,
+    shiftDateKey,
+  } = await import('./schedule');
+
+  assert.equal(shiftDateKey('2026-12-31', 1), '2027-01-01');
+  assert.equal(isEndOfDayReviewWindow(new Date('2026-12-29T20:59:00')), false);
+  assert.equal(isEndOfDayReviewWindow(new Date('2026-12-29T21:00:00')), true);
+
+  const tasks = [
+    {
+      id: 'past-open',
+      title: 'Read chapter 3',
+      due: '2026-12-27',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-27T10:00:00',
+    },
+    {
+      id: 'past-done',
+      title: 'Completed yesterday',
+      due: '2026-12-28',
+      completed: true,
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-28T10:00:00',
+    },
+    {
+      id: 'today-open',
+      title: 'Finish lab draft',
+      due: '2026-12-29T00:00:00.000Z',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-29T08:00:00',
+    },
+    {
+      id: 'no-date',
+      title: 'Buy notebook',
+      due: undefined,
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-29T08:00:00',
+    },
+    {
+      id: 'future-open',
+      title: 'Submit essay',
+      due: '2026-12-30',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'preview' as const,
+      updatedAt: '2026-12-29T08:00:00',
+    },
+  ];
+
+  assert.equal(isTaskOverdue(tasks[0], '2026-12-29'), true);
+  assert.equal(isTaskOverdue(tasks[1], '2026-12-29'), false);
+  assert.equal(isTaskOverdue(tasks[2], '2026-12-29'), false);
+  assert.equal(isTaskOverdue(tasks[3], '2026-12-29'), false);
+  assert.equal(isTaskOverdue(tasks[4], '2026-12-29'), false);
+
+  // Midday: only strictly past-due incomplete tasks trigger review
+  const midday = getOverdueReviewTasks(tasks, '2026-12-29', new Date('2026-12-29T14:00:00'));
+  assert.deepEqual(
+    midday.map((t) => t.id),
+    ['past-open']
+  );
+
+  // End of day (>= 21:00): includes past-due AND incomplete tasks due today (oldest first)
+  const night = getOverdueReviewTasks(tasks, '2026-12-29', new Date('2026-12-29T21:15:00'));
+  assert.deepEqual(
+    night.map((t) => t.id),
+    ['past-open', 'today-open']
+  );
+});
+
 
 
 

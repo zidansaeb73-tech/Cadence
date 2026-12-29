@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
+import { History } from 'lucide-react';
 import type { WeeklyProgressSummary } from '../utils/schedule';
 
 interface OverallProgressCardProps {
   summary: WeeklyProgressSummary;
   weekDates: Date[];
   todayKey: string;
+  onOpenHistory?: () => void;
 }
 
 function computeNiceMax(rawMax: number): { maxVal: number; ticks: number[] } {
@@ -18,6 +20,7 @@ function computeNiceMax(rawMax: number): { maxVal: number; ticks: number[] } {
 export function OverallProgressCard({
   summary,
   todayKey,
+  onOpenHistory,
 }: OverallProgressCardProps) {
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
@@ -54,26 +57,41 @@ export function OverallProgressCard({
       className="@container h-full bg-white dark:bg-[#13161E] border border-[#E5E5E3] dark:border-[#232734] rounded-xl flex flex-col overflow-hidden"
     >
       {/* Simplified Header matching Mindset */}
-      <div className="px-4 sm:px-5 min-h-[44px] py-2 border-b border-[#EAEAE8] dark:border-[#232734] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <div className="px-4 sm:px-5 min-h-[44px] py-2 border-b border-[#EAEAE8] dark:border-[#232734] flex items-center justify-between gap-2 shrink-0">
         <h2 className="text-[14px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5] whitespace-nowrap">
           Progress
         </h2>
 
-        <div className="flex items-center gap-3 text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span
-              className="w-2 h-2 rounded-[2px] bg-[#2E7D5B] dark:bg-[#4B9A77]"
-              aria-hidden="true"
-            />
-            Done
-          </span>
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span
-              className="w-2 h-2 rounded-[2px] bg-[#E6E6E4] dark:bg-[#2E3444]"
-              aria-hidden="true"
-            />
-            Remaining
-          </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-3 text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                className="w-2 h-2 rounded-[2px] bg-[#2E7D5B] dark:bg-[#4B9A77]"
+                aria-hidden="true"
+              />
+              Done
+            </span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                className="w-2 h-2 rounded-[2px] bg-[#E6E6E4] dark:bg-[#2E3444]"
+                aria-hidden="true"
+              />
+              Remaining
+            </span>
+          </div>
+
+          {onOpenHistory && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              data-testid="open-progress-history-btn"
+              aria-label="Progress history"
+              title="Progress history"
+              className="h-9 w-9 sm:h-7 sm:w-7 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors shrink-0 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 

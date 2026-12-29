@@ -1,5 +1,5 @@
-import { useEffect, useMemo } from 'react';
-import { History, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { History, RotateCcw, X } from 'lucide-react';
 import type { MindsetLogEntry } from '../types';
 import { computeMindsetWeekdayPercentages } from '../utils/schedule';
 
@@ -7,21 +7,34 @@ interface MindsetHistoryModalProps {
   isOpen: boolean;
   logs: MindsetLogEntry[];
   onClose: () => void;
+  onResetLogs?: () => void;
 }
 
 export function MindsetHistoryModal({
   isOpen,
   logs,
   onClose,
+  onResetLogs,
 }: MindsetHistoryModalProps) {
+  const [confirmingReset, setConfirmingReset] = useState(false);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setConfirmingReset(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (confirmingReset) {
+          setConfirmingReset(false);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, confirmingReset, onClose]);
 
   const weekdayPercentages = useMemo(
     () => computeMindsetWeekdayPercentages(logs),
@@ -61,7 +74,13 @@ export function MindsetHistoryModal({
           </button>
         </div>
 
-        <ul className="px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-2 divide-y divide-[#F2F2EF] dark:divide-[#1B1F2A]">
+        <ul
+          className={`px-4 pt-2 divide-y divide-[#F2F2EF] dark:divide-[#1B1F2A] ${
+            onResetLogs
+              ? 'pb-2'
+              : 'pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-2'
+          }`}
+        >
           {weekdayPercentages.map((row) => (
             <li
               key={row.weekday}
@@ -83,6 +102,47 @@ export function MindsetHistoryModal({
             </li>
           ))}
         </ul>
+
+        {onResetLogs && (
+          <div className="px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-2.5 border-t border-[#EAEAE8] dark:border-[#232734] bg-[#FAFAFA] dark:bg-[#161922] flex items-center justify-between gap-2">
+            <span className="text-[11px] text-[#71717A] dark:text-[#9CA3AF] truncate">
+              {confirmingReset ? 'Clear all mindset logs?' : 'Mindset logs'}
+            </span>
+            {confirmingReset ? (
+              <div className="inline-flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="h-7 px-2.5 text-xs font-medium rounded-md text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#EFEFED] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-reset-mindset-btn"
+                  onClick={() => {
+                    setConfirmingReset(false);
+                    onResetLogs();
+                  }}
+                  className="h-7 px-2.5 text-xs font-medium rounded-md text-white bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-[#DC2626] dark:hover:bg-[#B91C1C] transition-colors cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="reset-mindset-btn"
+                disabled={logs.length === 0}
+                onClick={() => setConfirmingReset(true)}
+                className="h-7 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium text-[#71717A] dark:text-[#A1A1AA] hover:text-[#B91C1C] dark:hover:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
