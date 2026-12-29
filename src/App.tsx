@@ -1485,6 +1485,12 @@ export default function App() {
       prefill?.lockedContext === 'daily_task'
         ? false
         : true;
+    const includeCalendar =
+      prefill?.includeCalendar !== undefined
+        ? prefill.includeCalendar
+        : prefill?.category === 'daily_life' && prefill.date === ''
+        ? false
+        : true;
     setPendingConfirmation({
       type: 'create_combined',
       title: prefill?.isMoreOptions
@@ -1503,7 +1509,7 @@ export default function App() {
       lockedContext: prefill?.lockedContext ?? 'general',
       isMoreOptions: Boolean(prefill?.isMoreOptions),
       hideDragOption: Boolean(prefill?.hideDragOption),
-      includeCalendar: true,
+      includeCalendar,
       includeTask,
       calendarDraft: {
         title: titleVal,
@@ -1523,7 +1529,7 @@ export default function App() {
       taskDraft: {
         title: titleVal,
         notes: prefill?.notes ?? '',
-        dueDate: prefill?.dueDate ?? dateVal,
+        dueDate: includeCalendar ? (prefill?.dueDate ?? dateVal) : '',
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,
@@ -1542,7 +1548,7 @@ export default function App() {
     });
   };
 
-  // Explicit To-Do "+ Add" button — always starts as Daily Uni Life (no auto-guessing)
+  // Explicit To-Do "+ Add" button — starts as Daily Uni Life with no day/time assigned
   const handleOpenAddTask = () => {
     const dateVal = getTodayDateString();
     setPendingConfirmation({
@@ -1551,7 +1557,7 @@ export default function App() {
       description: '',
       confirmLabel: 'Save',
       lockedContext: 'general',
-      includeCalendar: true,
+      includeCalendar: false,
       includeTask: true,
       calendarDraft: {
         title: '',
@@ -1568,7 +1574,7 @@ export default function App() {
       taskDraft: {
         title: '',
         notes: '',
-        dueDate: dateVal,
+        dueDate: '',
         category: 'daily_life',
       },
     });
@@ -2254,33 +2260,39 @@ export default function App() {
           )
         : cls.colorId;
 
+    const shouldIncludeCal =
+      draft.includeCalendar !== false &&
+      !(cls.category === 'daily_life' && !draft.date);
+
     handleExecuteConfirmation({
       type: 'create_combined',
       title: 'Add to Cadence',
       description: '',
       confirmLabel: 'Save',
       lockedContext: draft.lockedContext ?? 'general',
-      includeCalendar: true,
+      includeCalendar: shouldIncludeCal,
       includeTask,
-      calendarDraft: {
-        title: cleanTitle,
-        date: draft.date,
-        startTime: draft.startTime,
-        endTime: draft.endTime,
-        isAllDay: false,
-        isReminder: false,
-        location: draft.location ?? '',
-        description: draft.description ?? '',
-        recurrenceFrequency: 'none',
-        colorId: resolvedColorId,
-        workType: cls.workType,
-        subjectId: resolvedSubjectId,
-        linkedTaskId: draft.linkedTaskId,
-      },
+      calendarDraft: shouldIncludeCal
+        ? {
+            title: cleanTitle,
+            date: draft.date,
+            startTime: draft.startTime,
+            endTime: draft.endTime,
+            isAllDay: false,
+            isReminder: false,
+            location: draft.location ?? '',
+            description: draft.description ?? '',
+            recurrenceFrequency: 'none',
+            colorId: resolvedColorId,
+            workType: cls.workType,
+            subjectId: resolvedSubjectId,
+            linkedTaskId: draft.linkedTaskId,
+          }
+        : undefined,
       taskDraft: {
         title: cleanTitle,
         notes: draft.notes ?? '',
-        dueDate: draft.dueDate ?? draft.date,
+        dueDate: shouldIncludeCal ? (draft.dueDate ?? draft.date) : '',
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,

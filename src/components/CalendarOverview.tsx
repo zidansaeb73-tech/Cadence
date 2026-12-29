@@ -68,6 +68,7 @@ export interface CalendarNewEventPrefill {
   category?: ChecklistCategory;
   workType?: 'study' | 'assignment';
   workTypeLocked?: boolean;
+  includeCalendar?: boolean;
   includeTask?: boolean;
   description?: string;
   notes?: string;
@@ -87,6 +88,7 @@ export interface QuickCalendarBlockDraft {
   endTime: string;
   category: ChecklistCategory;
   workType?: 'study' | 'assignment';
+  includeCalendar?: boolean;
   includeTask: boolean;
   description?: string;
   notes?: string;
@@ -238,6 +240,7 @@ interface PinnedDraftState {
   linkedTaskId?: string;
   location?: string;
   lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  noTiming?: boolean;
 }
 
 function isExistingTaskLockedContext(
@@ -1309,21 +1312,23 @@ export function CalendarOverview({
       : true;
     const snapshot = pinnedDraft;
     const cls = pinnedDraftClass;
+    const hasNoTiming = Boolean(snapshot.noTiming && cls.category === 'daily_life');
     // Instant optimistic close — background sync runs inside App handler
     setPinnedDraft(null);
     if (!onQuickSaveEvent) {
       onOpenNewEvent({
         title: cleanTitle,
-        date: snapshot.dateKey,
-        startTime,
-        endTime,
+        date: hasNoTiming ? '' : snapshot.dateKey,
+        startTime: hasNoTiming ? '' : startTime,
+        endTime: hasNoTiming ? '' : endTime,
         category: cls.category,
         workType: cls.workType,
         workTypeLocked: snapshot.workTypeLocked,
+        includeCalendar: !hasNoTiming,
         includeTask: finalIncludeTask,
         description: snapshot.description,
         notes: snapshot.notes,
-        dueDate: snapshot.dueDate,
+        dueDate: hasNoTiming ? '' : snapshot.dueDate,
         subjectId: snapshot.subjectId ?? cls.subjectId,
         linkedTaskId: snapshot.linkedTaskId,
         location: snapshot.location,
@@ -1333,15 +1338,16 @@ export function CalendarOverview({
     }
     void onQuickSaveEvent({
       title: cleanTitle,
-      date: snapshot.dateKey,
-      startTime,
-      endTime,
+      date: hasNoTiming ? '' : snapshot.dateKey,
+      startTime: hasNoTiming ? '' : startTime,
+      endTime: hasNoTiming ? '' : endTime,
       category: cls.category,
       workType: cls.workType,
+      includeCalendar: !hasNoTiming,
       includeTask: finalIncludeTask,
       description: snapshot.description,
       notes: snapshot.notes,
-      dueDate: snapshot.dueDate,
+      dueDate: hasNoTiming ? '' : snapshot.dueDate,
       subjectId: snapshot.subjectId ?? cls.subjectId,
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
@@ -1353,19 +1359,21 @@ export function CalendarOverview({
     if (!pinnedDraft || !pinnedDraftClass) return;
     const snapshot = pinnedDraft;
     const cls = pinnedDraftClass;
+    const hasNoTiming = Boolean(snapshot.noTiming && cls.category === 'daily_life');
     setPinnedDraft(null);
     onOpenNewEvent({
       title: snapshot.title.trim(),
-      date: snapshot.dateKey,
-      startTime: minutesToHHMM(snapshot.startMin),
-      endTime: minutesToHHMM(snapshot.endMin),
+      date: hasNoTiming ? '' : snapshot.dateKey,
+      startTime: hasNoTiming ? '' : minutesToHHMM(snapshot.startMin),
+      endTime: hasNoTiming ? '' : minutesToHHMM(snapshot.endMin),
       category: cls.category,
       workType: cls.workType,
       workTypeLocked: snapshot.workTypeLocked,
+      includeCalendar: !hasNoTiming,
       includeTask: isExistingTaskLockedContext(snapshot.lockedContext) ? false : true,
       description: snapshot.description,
       notes: snapshot.notes,
-      dueDate: snapshot.dueDate,
+      dueDate: hasNoTiming ? '' : snapshot.dueDate,
       subjectId: snapshot.subjectId ?? cls.subjectId,
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
@@ -2872,42 +2880,98 @@ export function CalendarOverview({
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="date"
-                      value={pinnedDraft.dateKey}
-                      onChange={(e) => handleDateChange(e.target.value)}
-                      aria-label="Date"
-                      className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
-                    />
-                    <span className="text-[11px] font-mono tabular-nums text-[#71717A] dark:text-[#9CA3AF] shrink-0">
-                      {formatDragDuration(durationMin)}
+                {!isStudy && (
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      Timing
                     </span>
+                    <div
+                      className="grid grid-cols-2 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
+                      role="radiogroup"
+                      aria-label="Daily task timing mode"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={Boolean(pinnedDraft.noTiming)}
+                        data-testid="quick-daily-no-timing-btn"
+                        onClick={() =>
+                          setPinnedDraft((prev) =>
+                            prev ? { ...prev, noTiming: true } : prev
+                          )
+                        }
+                        className={`h-7 sm:h-6 text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                          pinnedDraft.noTiming
+                            ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
+                            : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                        }`}
+                      >
+                        No day or time
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!pinnedDraft.noTiming}
+                        data-testid="quick-daily-time-slot-btn"
+                        onClick={() =>
+                          setPinnedDraft((prev) =>
+                            prev ? { ...prev, noTiming: false } : prev
+                          )
+                        }
+                        className={`h-7 sm:h-6 text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                          !pinnedDraft.noTiming
+                            ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
+                            : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                        }`}
+                      >
+                        Time slot
+                      </button>
+                    </div>
                   </div>
+                )}
 
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="time"
-                      step={900}
-                      value={minutesToHHMM(pinnedDraft.startMin)}
-                      onChange={(e) => handleStartTimeChange(e.target.value)}
-                      aria-label="Start time"
-                      className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
-                    />
-                    <span className="text-xs text-[#71717A] dark:text-[#9CA3AF] select-none">
-                      –
-                    </span>
-                    <input
-                      type="time"
-                      step={900}
-                      value={minutesToHHMM(pinnedDraft.endMin)}
-                      onChange={(e) => handleEndTimeChange(e.target.value)}
-                      aria-label="End time"
-                      className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
-                    />
+                {pinnedDraft.noTiming && !isStudy ? (
+                  <div className="p-2 text-center rounded-md bg-[#F4F4F3] dark:bg-[#0E1117] text-[11.5px] text-[#71717A] dark:text-[#A1A1AA]">
+                    Will appear in Daily Uni Life to-do list without a day or time.
                   </div>
-                </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="date"
+                        value={pinnedDraft.dateKey}
+                        onChange={(e) => handleDateChange(e.target.value)}
+                        aria-label="Date"
+                        className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
+                      />
+                      <span className="text-[11px] font-mono tabular-nums text-[#71717A] dark:text-[#9CA3AF] shrink-0">
+                        {formatDragDuration(durationMin)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="time"
+                        step={900}
+                        value={minutesToHHMM(pinnedDraft.startMin)}
+                        onChange={(e) => handleStartTimeChange(e.target.value)}
+                        aria-label="Start time"
+                        className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
+                      />
+                      <span className="text-xs text-[#71717A] dark:text-[#9CA3AF] select-none">
+                        –
+                      </span>
+                      <input
+                        type="time"
+                        step={900}
+                        value={minutesToHHMM(pinnedDraft.endMin)}
+                        onChange={(e) => handleEndTimeChange(e.target.value)}
+                        aria-label="End time"
+                        className="flex-1 min-w-0 h-8 px-2 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#13161E] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78] dark:focus:border-[#8FB4D4]"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]">
                   <button

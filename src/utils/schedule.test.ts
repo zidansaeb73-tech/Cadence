@@ -3549,5 +3549,40 @@ test('formatCondensedCalendarTitle keeps split-column titles readable without mi
   });
 });
 
+test('General Uni Life tasks can be added without assigning a day or time and stay active in To-Do list', async () => {
+  const { isTaskVisibleInActiveList } = await import('./schedule');
+
+  const unscheduledDailyTask = {
+    id: 'task-no-date-1',
+    title: 'Pick up package from student center',
+    completed: false,
+    category: 'daily_life' as const,
+    due: undefined,
+    updatedAt: '2026-12-28T12:00:00.000Z',
+  };
+
+  // An unscheduled daily life task has no due date and is immediately visible in the active list
+  assert.equal(isTaskVisibleInActiveList(unscheduledDailyTask), true);
+  assert.equal(unscheduledDailyTask.due, undefined);
+
+  // When completed, it stays visible today and clears on subsequent days
+  const now = new Date('2026-12-28T14:00:00');
+  const completedToday = {
+    ...unscheduledDailyTask,
+    completed: true,
+    completedAt: '2026-12-28T14:15:00.000Z',
+    updatedAt: '2026-12-28T14:15:00.000Z',
+  };
+  const completedYesterday = {
+    ...unscheduledDailyTask,
+    completed: true,
+    completedAt: '2026-12-27T14:15:00.000Z',
+    updatedAt: '2026-12-27T14:15:00.000Z',
+  };
+
+  assert.equal(isTaskVisibleInActiveList(completedToday, now), true);
+  assert.equal(isTaskVisibleInActiveList(completedYesterday, now), false);
+});
+
 
 

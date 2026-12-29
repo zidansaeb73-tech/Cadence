@@ -118,7 +118,9 @@ export function ConfirmActionModal({
   const isDailyLife = currentLockedCategory === 'daily_life';
   const includeTask =
     isStudyTaskLocked || isDailyTaskLocked ? false : Boolean(task);
-  const includeCalendar = Boolean(cal);
+  const includeCalendar = isDailyLife
+    ? draft.includeCalendar !== false
+    : Boolean(cal);
   const showTimeFields = includeCalendar && (!isDailyLife || !cal?.isReminder);
 
   const activeWorkType: StudyWorkType = isAssignmentLocked
@@ -177,7 +179,7 @@ export function ConfirmActionModal({
 
     setDraft({
       ...draft,
-      includeCalendar: true,
+      includeCalendar: draft.includeCalendar,
       includeTask:
         isStudyTaskLocked || isDailyTaskLocked ? false : Boolean(task),
       calendarDraft: {
@@ -224,10 +226,11 @@ export function ConfirmActionModal({
             ctx.matchedModule
           )
         : GENERAL_EVENT_COLOR_ID;
+    const nextIncludeCal = isStudy ? true : draft.includeCalendar !== false;
 
     setDraft({
       ...draft,
-      includeCalendar: true,
+      includeCalendar: nextIncludeCal,
       includeTask: Boolean(task),
       calendarDraft: {
         ...cal,
@@ -245,6 +248,70 @@ export function ConfirmActionModal({
         subjectId: isStudy ? ctx.matchedSubject?.id : undefined,
       },
     });
+  };
+
+  const handleDailyTimingModeChange = (
+    mode: 'none' | 'over_day' | 'specific_time'
+  ) => {
+    if (!cal) return;
+    setValidationError(null);
+    if (mode === 'none') {
+      setDraft({
+        ...draft,
+        includeCalendar: false,
+        includeTask: true,
+        calendarDraft: {
+          ...cal,
+          isReminder: true,
+        },
+        taskDraft: task
+          ? {
+              ...task,
+              dueDate: '',
+            }
+          : undefined,
+      });
+    } else if (mode === 'over_day') {
+      const targetDate = cal.date || new Date().toISOString().slice(0, 10);
+      setDraft({
+        ...draft,
+        includeCalendar: true,
+        includeTask: true,
+        calendarDraft: {
+          ...cal,
+          date: targetDate,
+          isReminder: true,
+          startTime: '',
+          endTime: '',
+        },
+        taskDraft: task
+          ? {
+              ...task,
+              dueDate: targetDate,
+            }
+          : undefined,
+      });
+    } else {
+      const targetDate = cal.date || new Date().toISOString().slice(0, 10);
+      setDraft({
+        ...draft,
+        includeCalendar: true,
+        includeTask: true,
+        calendarDraft: {
+          ...cal,
+          date: targetDate,
+          isReminder: false,
+          startTime: cal.startTime || '09:00',
+          endTime: cal.endTime || '10:00',
+        },
+        taskDraft: task
+          ? {
+              ...task,
+              dueDate: targetDate,
+            }
+          : undefined,
+      });
+    }
   };
 
   const handleSymbolChange = (nextWorkType: StudyWorkType) => {
@@ -433,21 +500,23 @@ export function ConfirmActionModal({
 
     onConfirm({
       ...draft,
-      includeCalendar,
+      includeCalendar: isDailyLife ? includeCalendar : true,
       includeTask,
-      calendarDraft: {
-        ...cal,
-        isReminder: finalIsReminder,
-        workType: finalWorkType,
-        subjectId: isStudy ? cal.subjectId ?? ctx.matchedSubject?.id : undefined,
-        colorId: finalColorId,
-        recurrenceRule: rrule,
-      },
+      calendarDraft: includeCalendar
+        ? {
+            ...cal,
+            isReminder: finalIsReminder,
+            workType: finalWorkType,
+            subjectId: isStudy ? cal.subjectId ?? ctx.matchedSubject?.id : undefined,
+            colorId: finalColorId,
+            recurrenceRule: rrule,
+          }
+        : undefined,
       taskDraft: task
         ? {
             ...task,
             title: cal.title,
-            dueDate: includeCalendar ? task.dueDate || cal.date : task.dueDate,
+            dueDate: includeCalendar ? (task.dueDate || cal.date) : '',
             category: finalCategory,
             workType: finalWorkType,
             subjectId: isStudy ? cal.subjectId ?? ctx.matchedSubject?.id : undefined,
@@ -553,7 +622,7 @@ export function ConfirmActionModal({
 
               <div
                 className={`grid gap-2.5 ${
-                  task && !isCategoryControlLocked ? 'grid-cols-2' : 'grid-cols-1'
+                  task && !isCategoryControlLocked && includeCalendar ? 'grid-cols-2' : 'grid-cols-1'
                 }`}
               >
                 {task && !isCategoryControlLocked && (
@@ -578,22 +647,24 @@ export function ConfirmActionModal({
                   </div>
                 )}
 
-                <div>
-                  <label
-                    htmlFor="cal-draft-date"
-                    className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] mb-1"
-                  >
-                    Date
-                  </label>
-                  <input
-                    id="cal-draft-date"
-                    type="date"
-                    required={includeCalendar}
-                    value={cal.date}
-                    onChange={(e) => handleDateChange(e.target.value)}
-                    className="w-full h-10 sm:h-8 px-2.5 sm:px-2 text-[16px] sm:text-xs font-mono text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg focus:outline-none focus:border-[#3F5E78]"
-                  />
-                </div>
+                {includeCalendar && (
+                  <div>
+                    <label
+                      htmlFor="cal-draft-date"
+                      className="block text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA] mb-1"
+                    >
+                      Date
+                    </label>
+                    <input
+                      id="cal-draft-date"
+                      type="date"
+                      required={includeCalendar}
+                      value={cal.date}
+                      onChange={(e) => handleDateChange(e.target.value)}
+                      className="w-full h-10 sm:h-8 px-2.5 sm:px-2 text-[16px] sm:text-xs font-mono text-[#18181B] dark:text-[#F4F4F5] bg-[#FAFAFA] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg focus:outline-none focus:border-[#3F5E78]"
+                    />
+                  </div>
+                )}
               </div>
 
               {includeCalendar && !isDailyLife && !isSymbolLocked && (
@@ -676,22 +747,36 @@ export function ConfirmActionModal({
                 </div>
               )}
 
-              {includeCalendar && isDailyLife && (
-                <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
-                    Timing
-                  </span>
+              {isDailyLife && (
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                      Timing
+                    </span>
+                  </div>
                   <div
-                    className="inline-flex items-center bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg p-0.5"
+                    className="grid grid-cols-3 gap-1 p-0.5 bg-[#F4F4F3] dark:bg-[#0E1117] border border-[#E4E4E7] dark:border-[#2C3140] rounded-lg"
                     role="group"
                     aria-label="Daily task timing"
                   >
                     <button
                       type="button"
+                      data-testid="daily-no-timing-btn"
+                      onClick={() => handleDailyTimingModeChange('none')}
+                      className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                        !includeCalendar
+                          ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
+                          : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
+                      }`}
+                    >
+                      No day or time
+                    </button>
+                    <button
+                      type="button"
                       data-testid="daily-over-day-btn"
-                      onClick={() => handleToggleDailyTime(false)}
-                      className={`px-2.5 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        cal.isReminder
+                      onClick={() => handleDailyTimingModeChange('over_day')}
+                      className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                        includeCalendar && cal.isReminder
                           ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
                           : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
                       }`}
@@ -701,14 +786,14 @@ export function ConfirmActionModal({
                     <button
                       type="button"
                       data-testid="toggle-reminder-time-btn"
-                      onClick={() => handleToggleDailyTime(true)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        !cal.isReminder
+                      onClick={() => handleDailyTimingModeChange('specific_time')}
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                        includeCalendar && !cal.isReminder
                           ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
                           : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
                       }`}
                     >
-                      <Clock className="w-2.5 h-2.5" />
+                      <Clock className="w-2.5 h-2.5 shrink-0" />
                       <span>Specific time</span>
                     </button>
                   </div>
