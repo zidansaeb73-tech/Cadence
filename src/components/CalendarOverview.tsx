@@ -441,13 +441,17 @@ function formatHourLabel(hour24: number): string {
   return `${hour24 - 12} PM`;
 }
 
-function formatDateRangeTitle(anchorDate: Date, mode: CalendarViewMode): string {
+function formatDateRangeTitle(
+  anchorDate: Date,
+  mode: CalendarViewMode,
+  compact = false
+): string {
   if (mode === 'day') {
     return anchorDate.toLocaleDateString([], {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
-      year: 'numeric',
+      ...(compact ? {} : { year: 'numeric' }),
     });
   }
   const week = getWeekDates(anchorDate);
@@ -455,9 +459,9 @@ function formatDateRangeTitle(anchorDate: Date, mode: CalendarViewMode): string 
   const last = week[6];
   const sameMonth = first.getMonth() === last.getMonth();
   if (sameMonth) {
-    return `${first.toLocaleDateString([], { month: 'short' })} ${first.getDate()} – ${last.getDate()}, ${last.getFullYear()}`;
+    return `${first.toLocaleDateString([], { month: 'short' })} ${first.getDate()} – ${last.getDate()}${compact ? '' : `, ${last.getFullYear()}`}`;
   }
-  return `${first.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${last.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  return `${first.toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${last.toLocaleDateString([], { month: 'short', day: 'numeric', ...(compact ? {} : { year: 'numeric' }) })}`;
 }
 
 function formatCompactEventTime(ev: CalendarEventItem, ultraCompact = false): string {
@@ -1425,8 +1429,11 @@ export function CalendarOverview({
             </div>
           </div>
 
-          <span className="text-[12.5px] sm:text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F5] truncate tabular-nums">
-            {formatDateRangeTitle(anchorDate, viewMode)}
+          <span className="sm:hidden text-[12.5px] font-medium text-[#18181B] dark:text-[#F4F4F5] truncate tabular-nums">
+            {formatDateRangeTitle(anchorDate, viewMode, true)}
+          </span>
+          <span className="hidden sm:inline text-[13px] font-medium text-[#18181B] dark:text-[#F4F4F5] truncate tabular-nums">
+            {formatDateRangeTitle(anchorDate, viewMode, false)}
           </span>
         </div>
 

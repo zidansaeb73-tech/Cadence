@@ -460,7 +460,7 @@ export function MindsetTrackerCard({
             <label
               key={metric.key}
               title={metric.label}
-              className="flex items-center justify-between gap-1 h-10 sm:h-8 rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#13161E] pl-2 pr-1 text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] focus-within:border-[#3F5E78] min-w-0 whitespace-nowrap"
+              className="flex items-center justify-between gap-0.5 h-10 sm:h-8 rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#13161E] pl-2 pr-1 text-[11px] text-[#3F3F46] dark:text-[#D4D4D8] focus-within:border-[#3F5E78] min-w-0 whitespace-nowrap"
             >
               <span className="inline-flex items-center gap-1 min-w-0">
                 <span
@@ -468,7 +468,7 @@ export function MindsetTrackerCard({
                   style={{ backgroundColor: metric.color }}
                   aria-hidden="true"
                 />
-                <span className="font-medium text-[11px] truncate">
+                <span className="font-medium text-[11px]">
                   {metric.key === 'motivation' ? (
                     <>
                       <span className="hidden @[490px]:inline">Motivation</span>
@@ -486,7 +486,7 @@ export function MindsetTrackerCard({
                 onChange={(e) =>
                   handleScoreChange(metric.key, Number(e.target.value))
                 }
-                className="w-[42px] sm:w-[32px] shrink-0 text-right bg-transparent text-[#18181B] dark:text-[#F4F4F5] font-mono font-semibold tabular-nums text-[16px] sm:text-[11.5px] focus:outline-none cursor-pointer"
+                className="w-[34px] sm:w-[32px] shrink-0 text-right bg-transparent text-[#18181B] dark:text-[#F4F4F5] font-mono font-semibold tabular-nums text-[16px] sm:text-[11.5px] focus:outline-none cursor-pointer"
               >
                 {SCORE_OPTIONS.map((score) => (
                   <option

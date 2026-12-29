@@ -189,27 +189,150 @@ export function HabitTrackerCard({
       data-expanded={isEnabled ? 'true' : 'false'}
       className="w-full flex flex-col bg-white dark:bg-[#13161E] border border-[#E5E5E3] dark:border-[#232734] rounded-xl overflow-hidden"
     >
-      {/* Compact Header: Title + Week Switcher | History + Edit + On/Off Toggle */}
+      {/* Compact Header: single-row on desktop, clean two-row on mobile so Today never overlaps History/Edit */}
       <div
-        className={`px-3 h-11 border-b flex items-center justify-between gap-2 shrink-0 transition-colors duration-300 ${
+        className={`border-b shrink-0 transition-colors duration-300 ${
           isEnabled
             ? 'border-[#EAEAE8] dark:border-[#232734]'
             : 'border-transparent'
         }`}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <h2 className="text-[14px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5] whitespace-nowrap">
-            Habits
-          </h2>
-          {isEnabled ? (
+        <div className="px-3 h-11 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-[14px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5] whitespace-nowrap">
+              Habits
+            </h2>
+            {isEnabled ? (
+              <div className="hidden sm:flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setWeekShift((prev) => prev - 1)}
+                    aria-label="Previous week"
+                    data-testid="habits-prev-week"
+                    className="h-5 w-5 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeekShift((prev) => prev + 1)}
+                    aria-label="Next week"
+                    data-testid="habits-next-week"
+                    className="h-5 w-5 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <span
+                  data-testid="habits-date-range"
+                  className="text-[10.5px] font-mono tabular-nums truncate whitespace-nowrap text-[#71717A] dark:text-[#9CA3AF]"
+                >
+                  {spanLabel}
+                </span>
+                <div
+                  aria-hidden={weekShift === 0}
+                  className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform,margin] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                    weekShift === 0
+                      ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 mr-0 pointer-events-none'
+                      : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100 mr-1.5'
+                  }`}
+                >
+                  <div className="min-w-0 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setWeekShift(0)}
+                      tabIndex={weekShift === 0 ? -1 : 0}
+                      disabled={weekShift === 0}
+                      aria-label="Today"
+                      title="Today"
+                      data-testid="habits-today-btn"
+                      className="h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
+                    >
+                      Today
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <span
+                data-testid="habits-paused-status"
+                className="text-[10.5px] text-[#71717A] dark:text-[#8B93A7] whitespace-nowrap"
+              >
+                · Off
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {isEnabled && onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                data-testid="open-habit-history-btn"
+                aria-label="Habit history"
+                title="Habit history"
+                className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors shrink-0 cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {isEnabled && (
+              <button
+                type="button"
+                data-testid="habits-manage-toggle"
+                onClick={onOpenEditor}
+                className="h-8 sm:h-6 px-2.5 sm:px-2 rounded text-[11px] font-medium border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#13161E] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-2.5 h-2.5" strokeWidth={2} />
+                <span>Edit</span>
+              </button>
+            )}
+
+            {/* Single iPhone-style On/Off Toggle Switch */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isEnabled}
+              aria-label={isEnabled ? 'Turn habit tracker off' : 'Turn habit tracker on'}
+              title={
+                isEnabled
+                  ? 'Switch off to fold away and pause tracking'
+                  : 'Switch on to open and resume tracking from today'
+              }
+              data-testid="habits-pause-toggle"
+              onClick={() => {
+                if (isEnabled) {
+                  setWeekShift(0);
+                }
+                onToggleEnabled();
+              }}
+              className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3F5E78] ${
+                isEnabled
+                  ? 'bg-[#2E7D5B] dark:bg-[#4B9A77]'
+                  : 'bg-[#D4D4D8] dark:bg-[#32394A]'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-250 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
+                  isEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* Dedicated mobile week switcher row so date range & Today never collide with actions */}
+        {isEnabled && (
+          <div className="sm:hidden px-3 pb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setWeekShift((prev) => prev - 1)}
                   aria-label="Previous week"
-                  data-testid="habits-prev-week"
-                  className="h-7 w-7 sm:h-5 sm:w-5 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
+                  data-testid="habits-prev-week-mobile"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -217,108 +340,30 @@ export function HabitTrackerCard({
                   type="button"
                   onClick={() => setWeekShift((prev) => prev + 1)}
                   aria-label="Next week"
-                  data-testid="habits-next-week"
-                  className="h-7 w-7 sm:h-5 sm:w-5 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
+                  data-testid="habits-next-week-mobile"
+                  className="h-7 w-7 inline-flex items-center justify-center rounded text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors cursor-pointer"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <span
-                data-testid="habits-date-range"
-                className="text-[10.5px] font-mono tabular-nums truncate whitespace-nowrap text-[#71717A] dark:text-[#9CA3AF]"
-              >
+              <span className="text-[11px] font-mono tabular-nums text-[#71717A] dark:text-[#9CA3AF] truncate">
                 {spanLabel}
               </span>
-              <div
-                aria-hidden={weekShift === 0}
-                className={`inline-grid overflow-hidden transition-[grid-template-columns,opacity,transform,margin] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-                  weekShift === 0
-                    ? 'grid-cols-[0fr] opacity-0 -translate-x-1 scale-95 mr-0 pointer-events-none'
-                    : 'grid-cols-[1fr] opacity-100 translate-x-0 scale-100 mr-1.5'
-                }`}
-              >
-                <div className="min-w-0 overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setWeekShift(0)}
-                    tabIndex={weekShift === 0 ? -1 : 0}
-                    disabled={weekShift === 0}
-                    aria-label="Today"
-                    title="Today"
-                    data-testid="habits-today-btn"
-                    className="h-8 sm:h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer"
-                  >
-                    Today
-                  </button>
-                </div>
-              </div>
             </div>
-          ) : (
-            <span
-              data-testid="habits-paused-status"
-              className="text-[10.5px] text-[#71717A] dark:text-[#8B93A7] whitespace-nowrap"
-            >
-              · Off
-            </span>
-          )}
-        </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {isEnabled && onOpenHistory && (
-            <button
-              type="button"
-              onClick={onOpenHistory}
-              data-testid="open-habit-history-btn"
-              aria-label="Habit history"
-              title="Habit history"
-              className="h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] transition-colors shrink-0 cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {isEnabled && (
-            <button
-              type="button"
-              data-testid="habits-manage-toggle"
-              onClick={onOpenEditor}
-              className="h-8 sm:h-6 px-2.5 sm:px-2 rounded text-[11px] font-medium border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#13161E] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <SlidersHorizontal className="w-2.5 h-2.5" strokeWidth={2} />
-              <span>Edit</span>
-            </button>
-          )}
-
-          {/* Single iPhone-style On/Off Toggle Switch */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={isEnabled}
-            aria-label={isEnabled ? 'Turn habit tracker off' : 'Turn habit tracker on'}
-            title={
-              isEnabled
-                ? 'Switch off to fold away and pause tracking'
-                : 'Switch on to open and resume tracking from today'
-            }
-            data-testid="habits-pause-toggle"
-            onClick={() => {
-              if (isEnabled) {
-                setWeekShift(0);
-              }
-              onToggleEnabled();
-            }}
-            className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3F5E78] ${
-              isEnabled
-                ? 'bg-[#2E7D5B] dark:bg-[#4B9A77]'
-                : 'bg-[#D4D4D8] dark:bg-[#32394A]'
-            }`}
-          >
-            <span
-              className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full bg-white shadow-xs transition-transform duration-250 ease-[cubic-bezier(0.34,1.56,0.64,1)] ${
-                isEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
-              }`}
-            />
-          </button>
-        </div>
+            {weekShift !== 0 && (
+              <button
+                type="button"
+                onClick={() => setWeekShift(0)}
+                aria-label="Today"
+                data-testid="habits-today-btn-mobile"
+                className="h-7 px-2.5 text-xs font-medium rounded-md border border-[#E4E4E7] dark:border-[#2A2F3D] bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] active:scale-[0.96] transition-[background-color,color,transform] duration-150 whitespace-nowrap cursor-pointer shrink-0"
+              >
+                Today
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Smoothly folding/unfolding matrix body */}

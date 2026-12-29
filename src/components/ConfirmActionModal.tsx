@@ -542,6 +542,76 @@ export function ConfirmActionModal({
       )
     : getGoogleColorHex(activeColorId);
 
+  if (!isCombined || !cal) {
+    const cleanHeading =
+      draft.type === 'delete_calendar_event' || draft.type === 'delete_task'
+        ? draft.description
+        : draft.title;
+    const showSecondaryNote =
+      draft.type !== 'delete_calendar_event' &&
+      draft.type !== 'delete_task' &&
+      Boolean(draft.description);
+
+    return (
+      <div
+        className="cadence-backdrop-in fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#18181B]/40 dark:bg-black/65 backdrop-blur-[1.5px]"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-modal-title"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !isSubmitting) onCancel();
+        }}
+      >
+        <div className="cadence-sheet-in sm:cadence-modal-in w-full sm:max-w-[340px] bg-white dark:bg-[#13161E] border-t sm:border border-[#E5E5E3] dark:border-[#232734] rounded-t-2xl sm:rounded-xl shadow-xl overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="w-9 h-1 rounded-full bg-[#D4D4D8] dark:bg-[#2F3545] mx-auto mt-2 shrink-0 sm:hidden"
+          />
+          <form
+            onSubmit={handleSubmit}
+            className="px-5 pt-4 sm:pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 space-y-4"
+          >
+            <div className="space-y-1">
+              <h2
+                id="confirm-modal-title"
+                className="text-[15px] font-semibold tracking-tight text-[#18181B] dark:text-[#F4F4F5] break-words"
+              >
+                {cleanHeading}
+              </h2>
+              {showSecondaryNote && (
+                <p className="text-xs text-[#71717A] dark:text-[#9CA3AF] leading-relaxed">
+                  {draft.description}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onCancel}
+                disabled={isSubmitting}
+                className="h-9 sm:h-8 px-3.5 text-xs font-medium text-[#52525B] dark:text-[#D4D4D8] bg-transparent hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] rounded-lg transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className={`h-9 sm:h-8 px-4 text-xs font-medium rounded-lg transition-all duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50 ${
+                  draft.isDestructive
+                    ? 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
+                    : 'bg-[#18181B] dark:bg-[#3F5E78] text-white hover:bg-[#27272A] dark:hover:bg-[#4B6E8C]'
+                }`}
+              >
+                {submitButtonLabel}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="cadence-backdrop-in fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#18181B]/40 dark:bg-black/65 backdrop-blur-[1.5px]"
@@ -559,26 +629,24 @@ export function ConfirmActionModal({
             >
               {draft.title}
             </h2>
-            {cal && (
-              <span
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0"
-                data-testid="auto-color-label"
-              >
-                {isDailyLife ? (
-                  <span
-                    aria-hidden="true"
-                    className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8] shrink-0"
-                  />
-                ) : (
-                  <WorkTypeIcon
-                    workType={activeWorkType}
-                    color={dotHex}
-                    className="w-3.5 h-3.5 shrink-0"
-                  />
-                )}
-                <span>{activeHeaderLabel}</span>
-              </span>
-            )}
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] shrink-0"
+              data-testid="auto-color-label"
+            >
+              {isDailyLife ? (
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full border-[1.5px] border-[#64748B] dark:border-[#94A3B8] shrink-0"
+                />
+              ) : (
+                <WorkTypeIcon
+                  workType={activeWorkType}
+                  color={dotHex}
+                  className="w-3.5 h-3.5 shrink-0"
+                />
+              )}
+              <span>{activeHeaderLabel}</span>
+            </span>
           </div>
           <button
             type="button"
@@ -591,12 +659,7 @@ export function ConfirmActionModal({
         </div>
 
         <form onSubmit={handleSubmit} className="px-4 sm:px-5 pt-4 sm:pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 space-y-3.5 overflow-y-auto">
-          {!isCombined || !cal ? (
-            <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-              {draft.description}
-            </p>
-          ) : (
-            <div className="space-y-3">
+          <div className="space-y-3">
               <div>
                 <label
                   htmlFor="cal-draft-title"
@@ -769,7 +832,7 @@ export function ConfirmActionModal({
                         type="button"
                         data-testid="daily-no-timing-btn"
                         onClick={() => handleDailyTimingModeChange('none')}
-                        className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                        className={`px-1.5 py-2 sm:py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
                           !includeCalendar
                             ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
                             : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
@@ -782,7 +845,7 @@ export function ConfirmActionModal({
                       type="button"
                       data-testid="daily-over-day-btn"
                       onClick={() => handleDailyTimingModeChange('over_day')}
-                      className={`px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                      className={`px-1.5 py-2 sm:py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
                         includeCalendar && cal.isReminder
                           ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
                           : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
@@ -794,7 +857,7 @@ export function ConfirmActionModal({
                       type="button"
                       data-testid="toggle-reminder-time-btn"
                       onClick={() => handleDailyTimingModeChange('specific_time')}
-                      className={`inline-flex items-center justify-center gap-1 px-2 py-2 sm:py-1 text-xs sm:text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
+                      className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 sm:py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
                         includeCalendar && !cal.isReminder
                           ? 'bg-white dark:bg-[#1E222D] text-[#18181B] dark:text-[#F4F4F5] shadow-xs'
                           : 'text-[#71717A] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5]'
@@ -937,7 +1000,6 @@ export function ConfirmActionModal({
                 </p>
               )}
             </div>
-          )}
 
           <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#F0F0EE] dark:border-[#20242F]">
             <button
