@@ -105,6 +105,7 @@ import {
   toLocalDateKey,
   type UpcomingSchedulePlacementDraft,
 } from './utils/schedule';
+import { applyThemeToDocument, resolveInitialTheme } from './utils/theme';
 
 const STORAGE_KEYS = {
   theme: 'cadence-theme',
@@ -146,25 +147,23 @@ export default function App() {
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem(STORAGE_KEYS.theme) === 'dark';
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem(STORAGE_KEYS.theme);
+    } catch {
+      saved = null;
+    }
+    const systemPrefersDark =
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    return resolveInitialTheme(saved, systemPrefersDark);
   });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
+    applyThemeToDocument(document, isDark);
     try {
       window.localStorage.setItem(STORAGE_KEYS.theme, isDark ? 'dark' : 'light');
     } catch {
       // ignore storage errors
-    }
-    const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) {
-      themeMeta.setAttribute('content', isDark ? '#13161E' : '#FFFFFF');
-    }
-    const statusMeta = document.querySelector(
-      'meta[name="apple-mobile-web-app-status-bar-style"]'
-    );
-    if (statusMeta) {
-      statusMeta.setAttribute('content', isDark ? 'black-translucent' : 'default');
     }
   }, [isDark]);
 

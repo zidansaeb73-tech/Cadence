@@ -27,9 +27,22 @@ export function TopBar({
   onLogout,
 }: TopBarProps) {
   const isCanvasActive = activeSection === 'canvas';
+  const keepDarkSafeAreaStrip =
+    !isDark &&
+    typeof window !== 'undefined' &&
+    ((window.navigator as Navigator & { standalone?: boolean }).standalone === true ||
+      window.matchMedia?.('(display-mode: standalone)').matches) &&
+    (window as Window & { __cadenceLaunchStatusBar?: string })
+      .__cadenceLaunchStatusBar === 'black-translucent';
 
   return (
-    <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#13161E]/90 backdrop-blur-md border-b border-[#E5E5E3] dark:border-[#232734] pt-[env(safe-area-inset-top)]">
+    <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#13161E]/95 backdrop-blur-md border-b border-[#E5E5E3] dark:border-[#232734] pt-[env(safe-area-inset-top)]">
+      {keepDarkSafeAreaStrip && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 h-[env(safe-area-inset-top)] bg-[#13161E] z-40"
+        />
+      )}
       <div className="max-w-[1620px] mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 xl:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4">
         {/* Left: Cadence Home Button */}
         <div className="flex items-center min-w-0">

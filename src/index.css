@@ -19,6 +19,11 @@
   html {
     -webkit-text-size-adjust: 100%;
     overscroll-behavior-y: none;
+    background-color: #F7F7F6;
+  }
+
+  html.dark {
+    background-color: #0C0E13;
   }
 
   body {

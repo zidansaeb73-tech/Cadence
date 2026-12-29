@@ -16,6 +16,34 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Cadence" />
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('cadence-theme');
+          var isDark =
+            saved === 'dark' ||
+            (saved !== 'light' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          root.style.backgroundColor = isDark ? '#0C0E13' : '#F7F7F6';
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) {
+            themeMeta.setAttribute('content', isDark ? '#13161E' : '#FFFFFF');
+          }
+          var statusStyle = isDark ? 'black-translucent' : 'default';
+          var statusMeta = document.querySelector(
+            'meta[name="apple-mobile-web-app-status-bar-style"]'
+          );
+          if (statusMeta) {
+            statusMeta.setAttribute('content', statusStyle);
+          }
+          window.__cadenceLaunchStatusBar = statusStyle;
+        } catch (e) {}
+      })();
+    </script>
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <meta property="og:title" content="Cadence — Schedule, Tasks & Canvas Planner" />
