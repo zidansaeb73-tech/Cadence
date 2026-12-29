@@ -47,6 +47,7 @@ import {
   isTodayInCalendarView,
   matchSubjectInModules,
   parseLocalDateKey,
+  resolveClickedGridSlotRange,
   resolveDraftClassification,
   splitExamDisplayTitle,
   stripAcademicTitlePrefix,
@@ -983,11 +984,20 @@ export function CalendarOverview({
             createPinnedDraftFromSlot(ctx.dateKey, startMin, endMin, ctx.placement)
           );
         } else {
-          const startMin = Math.min(
-            Math.floor(ctx.anchorMin / 30) * 30,
-            GRID_END_MIN - 60
-          );
-          const endMin = Math.min(GRID_END_MIN, startMin + 60);
+          const liveNow = new Date();
+          const liveTodayKey = todayKeyProp ?? toLocalDateKey(liveNow);
+          const liveNowMin = liveNow.getHours() * 60 + liveNow.getMinutes();
+          const { startMin, endMin } = resolveClickedGridSlotRange({
+            dateKey: ctx.dateKey,
+            todayKey: liveTodayKey,
+            clickedMin: ctx.anchorMin,
+            nowMinutes: liveNowMin,
+            snapIntervalMin: 30,
+            gridStartMin: GRID_START_MIN,
+            gridEndMin: GRID_END_MIN,
+            defaultDurationMin: 60,
+            minDurationMin: SNAP_MINUTES,
+          });
           setPinnedDraft(
             createPinnedDraftFromSlot(ctx.dateKey, startMin, endMin, ctx.placement)
           );
@@ -1202,8 +1212,20 @@ export function CalendarOverview({
 
   const handleSlotClick = (dateKey: string, hour24: number) => {
     if (suppressSlotClickRef.current) return;
-    const startMin = Math.min(hour24 * 60, GRID_END_MIN - 60);
-    const endMin = Math.min(GRID_END_MIN, startMin + 60);
+    const liveNow = new Date();
+    const liveTodayKey = todayKeyProp ?? toLocalDateKey(liveNow);
+    const liveNowMin = liveNow.getHours() * 60 + liveNow.getMinutes();
+    const { startMin, endMin } = resolveClickedGridSlotRange({
+      dateKey,
+      todayKey: liveTodayKey,
+      clickedMin: hour24 * 60,
+      nowMinutes: liveNowMin,
+      snapIntervalMin: 60,
+      gridStartMin: GRID_START_MIN,
+      gridEndMin: GRID_END_MIN,
+      defaultDurationMin: 60,
+      minDurationMin: SNAP_MINUTES,
+    });
     setPinnedDraft(
       createPinnedDraftFromSlot(dateKey, startMin, endMin, placementDraft)
     );
@@ -1330,7 +1352,7 @@ export function CalendarOverview({
         includeTask: finalIncludeTask,
         description: snapshot.description,
         notes: snapshot.notes,
-        dueDate: snapshot.dueDate || snapshot.dateKey,
+        dueDate: snapshot.dateKey || snapshot.dueDate,
         subjectId: snapshot.subjectId ?? cls.subjectId,
         linkedTaskId: snapshot.linkedTaskId,
         location: snapshot.location,
@@ -1349,7 +1371,7 @@ export function CalendarOverview({
       includeTask: finalIncludeTask,
       description: snapshot.description,
       notes: snapshot.notes,
-      dueDate: snapshot.dueDate || snapshot.dateKey,
+      dueDate: snapshot.dateKey || snapshot.dueDate,
       subjectId: snapshot.subjectId ?? cls.subjectId,
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
@@ -1374,7 +1396,7 @@ export function CalendarOverview({
       includeTask: isExistingTaskLockedContext(snapshot.lockedContext) ? false : true,
       description: snapshot.description,
       notes: snapshot.notes,
-      dueDate: snapshot.dueDate || snapshot.dateKey,
+      dueDate: snapshot.dateKey || snapshot.dueDate,
       subjectId: snapshot.subjectId ?? cls.subjectId,
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
@@ -1384,8 +1406,21 @@ export function CalendarOverview({
     });
   };
 
-  const now = new Date();
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const [nowMinutes, setNowMinutes] = useState<number>(() => {
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes();
+  });
+
+  useEffect(() => {
+    const syncNow = () => {
+      const d = new Date();
+      const mins = d.getHours() * 60 + d.getMinutes();
+      setNowMinutes((prev) => (prev === mins ? prev : mins));
+    };
+    const timer = window.setInterval(syncNow, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const showNowLine =
     nowMinutes >= START_HOUR * 60 && nowMinutes <= END_HOUR * 60;
   const nowTopPct =
@@ -2901,7 +2936,6 @@ export function CalendarOverview({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="time"
-                      step={900}
                       value={minutesToHHMM(pinnedDraft.startMin)}
                       onChange={(e) => handleStartTimeChange(e.target.value)}
                       aria-label="Start time"
@@ -2912,7 +2946,6 @@ export function CalendarOverview({
                     </span>
                     <input
                       type="time"
-                      step={900}
                       value={minutesToHHMM(pinnedDraft.endMin)}
                       onChange={(e) => handleEndTimeChange(e.target.value)}
                       aria-label="End time"

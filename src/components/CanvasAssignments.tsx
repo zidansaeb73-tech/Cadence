@@ -599,16 +599,16 @@ export function CanvasAssignments({
                       <div key={group.id} data-testid={`upcoming-group-${group.id}`}>
                         {showHeader && (
                           <div
-                            className={`flex items-center justify-between text-[11px] font-medium pb-1 border-b border-[#F0F0EE] dark:border-[#20242F] ${group.toneClass}`}
+                            className={`flex items-center justify-between px-2.5 py-1.5 rounded-md bg-[#F4F4F2] dark:bg-[#191D28] text-xs font-semibold ${group.toneClass}`}
                           >
                             <span>{group.label}</span>
-                            <span className="tabular-nums opacity-80">
+                            <span className="text-[11px] font-medium tabular-nums opacity-80">
                               {group.entries.length}
                             </span>
                           </div>
                         )}
 
-                        <ul className="divide-y divide-[#F4F4F2] dark:divide-[#1B1F2A]">
+                        <ul className={`${showHeader ? 'mt-1.5' : ''} space-y-0.5`}>
                           {group.entries.map(({ item, isCompleted, statusLabel }) => {
                             const due = formatDueStatus(item.dueAt);
                             const isLate = statusLabel === 'Submitted late';
@@ -639,7 +639,7 @@ export function CanvasAssignments({
                                 data-approaching={
                                   group.id === 'overdue' || group.id === 'week' ? 'true' : 'false'
                                 }
-                                className={`group flex items-start gap-2.5 py-2 first:pt-1.5 last:pb-0 rounded-md transition-opacity duration-200 motion-reduce:transition-none ${
+                                className={`group flex items-start gap-2.5 px-2 py-1.5 rounded-lg hover:bg-[#F5F5F4]/80 dark:hover:bg-[#191D29]/80 transition-colors duration-150 motion-reduce:transition-none ${
                                   showPop ? 'cadence-row-flash' : ''
                                 } ${
                                   isCompleted

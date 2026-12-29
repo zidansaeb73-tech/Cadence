@@ -519,7 +519,7 @@ export function ConfirmActionModal({
         ? {
             ...task,
             title: cal.title,
-            dueDate: includeCalendar ? (task.dueDate || cal.date) : '',
+            dueDate: includeCalendar ? cal.date : '',
             category: finalCategory,
             workType: finalWorkType,
             subjectId: isStudy ? cal.subjectId ?? ctx.matchedSubject?.id : undefined,

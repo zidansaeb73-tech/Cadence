@@ -77,74 +77,144 @@ export interface FetchCalendarEventsResult {
   warning?: string;
 }
 
-const CALENDAR_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
-let cachedCalendarList: {
-  token: string;
+const CALENDAR_LIST_CACHE_TTL_MS = 30 * 60 * 1000;
+const CALENDAR_LIST_REVALIDATE_MS = 5 * 60 * 1000;
+const CALENDAR_LIST_STORAGE_KEY = 'cadence-cal-list-v1';
+
+interface CachedCalendarList {
+  token?: string;
   calendars: GoogleCalendarListEntryRaw[];
   warning?: string;
   fetchedAt: number;
-} | null = null;
+}
+
+function readPersistedCalendarList(): CachedCalendarList | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CALENDAR_LIST_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCalendarList>;
+    if (
+      parsed &&
+      Array.isArray(parsed.calendars) &&
+      parsed.calendars.length > 0 &&
+      typeof parsed.fetchedAt === 'number' &&
+      Date.now() - parsed.fetchedAt < CALENDAR_LIST_CACHE_TTL_MS
+    ) {
+      return {
+        calendars: parsed.calendars,
+        warning: parsed.warning,
+        fetchedAt: parsed.fetchedAt,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+let cachedCalendarList: CachedCalendarList | null = readPersistedCalendarList();
+let inFlightCalendarListRefresh: Promise<{
+  calendars: GoogleCalendarListEntryRaw[];
+  warning?: string;
+}> | null = null;
 
 export function clearGoogleCalendarListCache(): void {
   cachedCalendarList = null;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(CALENDAR_LIST_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
+
+async function fetchCalendarListFromNetwork(
+  accessToken: string
+): Promise<{ calendars: GoogleCalendarListEntryRaw[]; warning?: string }> {
+  if (inFlightCalendarListRefresh) return inFlightCalendarListRefresh;
+  const req = (async () => {
+    try {
+      const res = await fetch(
+        'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100',
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (res.status === 401) {
+        clearGoogleCalendarListCache();
+        throw new GoogleApiAuthError();
+      }
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const hint =
+          res.status === 403
+            ? 'Google did not grant permission to list your other calendars (like TimeEdit). Click Sign out, then Sign in with Google and check all permission boxes.'
+            : `Could not list secondary Google Calendars (${res.status}).${errText ? ` ${errText.slice(0, 140)}` : ''}`;
+        return {
+          calendars: [
+            { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' as const },
+          ],
+          warning: hint,
+        };
+      }
+
+      const data = (await res.json()) as { items?: GoogleCalendarListEntryRaw[] };
+      const items = data.items ?? [];
+      const selected = items.filter((cal) => cal.primary || cal.selected !== false);
+      const calendars =
+        selected.length > 0
+          ? selected
+          : [
+              { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' as const },
+            ];
+      const nextCache: CachedCalendarList = {
+        token: accessToken,
+        calendars,
+        fetchedAt: Date.now(),
+      };
+      cachedCalendarList = nextCache;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            CALENDAR_LIST_STORAGE_KEY,
+            JSON.stringify({
+              calendars,
+              fetchedAt: nextCache.fetchedAt,
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return { calendars };
+    } finally {
+      inFlightCalendarListRefresh = null;
+    }
+  })();
+  inFlightCalendarListRefresh = req;
+  return req;
 }
 
 async function fetchSelectedGoogleCalendars(
   accessToken: string,
   forceRefresh = false
 ): Promise<{ calendars: GoogleCalendarListEntryRaw[]; warning?: string }> {
-  if (
-    !forceRefresh &&
-    cachedCalendarList &&
-    cachedCalendarList.token === accessToken &&
-    Date.now() - cachedCalendarList.fetchedAt < CALENDAR_LIST_CACHE_TTL_MS
-  ) {
+  const age = cachedCalendarList ? Date.now() - cachedCalendarList.fetchedAt : Infinity;
+  if (!forceRefresh && cachedCalendarList && age < CALENDAR_LIST_CACHE_TTL_MS) {
+    // Serve persisted calendar IDs immediately for 1-RTT /events fetch; revalidate quietly if > 5m
+    if (age >= CALENDAR_LIST_REVALIDATE_MS || cachedCalendarList.token !== accessToken) {
+      void fetchCalendarListFromNetwork(accessToken).catch(() => undefined);
+    }
     return {
       calendars: cachedCalendarList.calendars,
       warning: cachedCalendarList.warning,
     };
   }
 
-  const res = await fetch(
-    'https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=100',
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
-
-  if (res.status === 401) {
-    clearGoogleCalendarListCache();
-    throw new GoogleApiAuthError();
-  }
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    const hint =
-      res.status === 403
-        ? 'Google did not grant permission to list your other calendars (like TimeEdit). Click Sign out, then Sign in with Google and check all permission boxes.'
-        : `Could not list secondary Google Calendars (${res.status}).${errText ? ` ${errText.slice(0, 140)}` : ''}`;
-    return {
-      calendars: [
-        { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' },
-      ],
-      warning: hint,
-    };
-  }
-
-  const data = (await res.json()) as { items?: GoogleCalendarListEntryRaw[] };
-  const items = data.items ?? [];
-  const selected = items.filter((cal) => cal.primary || cal.selected !== false);
-  const calendars =
-    selected.length > 0
-      ? selected
-      : [
-          { id: 'primary', summary: 'Primary', primary: true, selected: true, accessRole: 'owner' as const },
-        ];
-  cachedCalendarList = {
-    token: accessToken,
-    calendars,
-    fetchedAt: Date.now(),
-  };
-  return { calendars };
+  return fetchCalendarListFromNetwork(accessToken);
 }
 
 export async function fetchGoogleCalendarEvents(
@@ -427,6 +497,103 @@ export async function deleteGoogleCalendarEvent(
   if (!res.ok && res.status !== 404 && res.status !== 410) {
     throw new Error(`Could not delete calendar event (${res.status}).`);
   }
+}
+
+function shiftIsoTimeToDateKey(rawIso: string, newDateKey: string): string {
+  const dt = new Date(rawIso);
+  if (Number.isNaN(dt.getTime())) {
+    return `${newDateKey}T09:00:00`;
+  }
+  const [y, m, d] = newDateKey.split('-').map(Number);
+  const shifted = new Date(
+    y,
+    (m || 1) - 1,
+    d || 1,
+    dt.getHours(),
+    dt.getMinutes(),
+    dt.getSeconds(),
+    0
+  );
+  return shifted.toISOString();
+}
+
+export async function updateGoogleCalendarEventDate(
+  accessToken: string,
+  event: CalendarEventItem,
+  newDateKey: string
+): Promise<CalendarEventItem> {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  let startObj: { date?: string; dateTime?: string; timeZone?: string };
+  let endObj: { date?: string; dateTime?: string; timeZone?: string };
+
+  if (event.isAllDay) {
+    const startKey = event.start.slice(0, 10);
+    const endKey = (event.end || event.start).slice(0, 10);
+    const startMs = Date.parse(`${startKey}T00:00:00Z`);
+    const endMs = Date.parse(`${endKey}T00:00:00Z`);
+    const spanDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000))
+        : 1;
+    const [sy, sm, sd] = newDateKey.split('-').map(Number);
+    const nextEndDate = new Date(Date.UTC(sy, (sm || 1) - 1, (sd || 1) + spanDays))
+      .toISOString()
+      .slice(0, 10);
+    startObj = { date: newDateKey };
+    endObj = { date: nextEndDate };
+  } else if (event.isReminder) {
+    const reminderIso = new Date(`${newDateKey}T09:00:00`).toISOString();
+    startObj = { dateTime: reminderIso, timeZone };
+    endObj = { dateTime: reminderIso, timeZone };
+  } else {
+    const origStartMs = new Date(event.start).getTime();
+    const origEndMs = new Date(event.end).getTime();
+    const durationMs =
+      Number.isFinite(origStartMs) &&
+      Number.isFinite(origEndMs) &&
+      origEndMs > origStartMs
+        ? origEndMs - origStartMs
+        : 60 * 60 * 1000;
+    const nextStartIso = shiftIsoTimeToDateKey(event.start, newDateKey);
+    const nextEndIso = new Date(
+      new Date(nextStartIso).getTime() + durationMs
+    ).toISOString();
+    startObj = { dateTime: nextStartIso, timeZone };
+    endObj = { dateTime: nextEndIso, timeZone };
+  }
+
+  const calendarId = event.calendarId || 'primary';
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      calendarId
+    )}/events/${encodeURIComponent(event.id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        start: startObj,
+        end: endObj,
+      }),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Could not reschedule calendar event (${res.status}): ${errText}`);
+  }
+
+  const updated = (await res.json()) as GoogleCalendarEventRaw;
+  return {
+    ...event,
+    start: updated.start?.dateTime ?? updated.start?.date ?? startObj.dateTime ?? newDateKey,
+    end: updated.end?.dateTime ?? updated.end?.date ?? endObj.dateTime ?? newDateKey,
+  };
 }
 
 export async function ensureDualGoogleTaskLists(

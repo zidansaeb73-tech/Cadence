@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   CalendarOverview,
@@ -7,45 +7,19 @@ import {
   type QuickCalendarBlockDraft,
 } from './components/CalendarOverview';
 import { CanvasAssignments } from './components/CanvasAssignments';
-import {
-  CanvasImportPage,
-  type IngestSummary,
-} from './components/CanvasImportPage';
-import { ConfirmActionModal } from './components/ConfirmActionModal';
+import type { IngestSummary } from './components/CanvasImportPage';
 import { DualChecklists } from './components/DualChecklists';
-import { HabitHistoryModal } from './components/HabitHistoryModal';
-import { HabitScheduleModal } from './components/HabitScheduleModal';
 import { HabitTrackerCard } from './components/HabitTrackerCard';
-import { MindsetHistoryModal } from './components/MindsetHistoryModal';
 import { MindsetTrackerCard } from './components/MindsetTrackerCard';
-import { MissedTasksModal } from './components/MissedTasksModal';
 import { OverallProgressCard } from './components/OverallProgressCard';
-import { ProgressHistoryModal } from './components/ProgressHistoryModal';
-import { TaskHistoryModal } from './components/TaskHistoryModal';
 import { TopBar } from './components/TopBar';
 import { createDefaultHabits } from './data/defaultHabits';
+import type { CloudProfileMeta } from './services/cloudSync';
 import {
-  buildHabitLogsMap,
-  buildHabitOverridesMap,
-  buildProfileFingerprint,
-  buildRecordMap,
-  deleteTaskHistoryDocs,
-  ensureUserWorkspaceInitialized,
-  serial,
-  stripImmutableFields,
-  subscribeToCloudWorkspace,
-  syncSubcollectionDiff,
-  toFirestoreDocId,
-  writeProfileUpdate,
-  type CloudProfileMeta,
-} from './services/cloudSync';
-import {
-  clearCachedAccessToken,
-  getAccessToken,
-  googleSignIn,
-  initAuth,
-  logout,
-} from './services/googleAuth';
+  readCachedUserHint,
+  readStoredAccessTokenSync,
+  type CachedUserHint,
+} from './services/localAuthCache';
 import {
   clearGoogleCalendarListCache,
   createGoogleCalendarEvent,
@@ -57,6 +31,7 @@ import {
   fetchGoogleTasks,
   GoogleApiAuthError,
   toggleGoogleTask,
+  updateGoogleCalendarEventDate,
   updateGoogleTaskDue,
 } from './services/googleWorkspace';
 import type {
@@ -74,7 +49,6 @@ import type {
   TaskHistoryEntry,
   TodoTaskItem,
 } from './types';
-import { parseManualCanvasJson } from './utils/manualImport';
 import {
   autoColorizeCalendarEvents,
   buildAutonomousPlan,
@@ -87,6 +61,7 @@ import {
   filterOutModuleCalendarEvents,
   findPairedEventsForTask,
   findPairedTasksForCalendarEvent,
+  findTasksMatchingAssignment,
   formatRRuleHuman,
   GENERAL_EVENT_COLOR_ID,
   getHabitScheduleOverrideKey,
@@ -98,6 +73,7 @@ import {
   removeTaskIdsFromHistory,
   resolveDraftClassification,
   resolveStudyBlockColorId,
+  shiftCalendarEventToDate,
   sortAssignmentsByDue,
   sortExamsByDate,
   syncCompletedAssignmentsToHistory,
@@ -106,6 +82,59 @@ import {
   type UpcomingSchedulePlacementDraft,
 } from './utils/schedule';
 import { applyThemeToDocument, resolveInitialTheme } from './utils/theme';
+
+const CanvasImportPage = lazy(() =>
+  import('./components/CanvasImportPage').then((m) => ({ default: m.CanvasImportPage }))
+);
+const ConfirmActionModal = lazy(() =>
+  import('./components/ConfirmActionModal').then((m) => ({ default: m.ConfirmActionModal }))
+);
+const HabitHistoryModal = lazy(() =>
+  import('./components/HabitHistoryModal').then((m) => ({ default: m.HabitHistoryModal }))
+);
+const HabitScheduleModal = lazy(() =>
+  import('./components/HabitScheduleModal').then((m) => ({ default: m.HabitScheduleModal }))
+);
+const MindsetHistoryModal = lazy(() =>
+  import('./components/MindsetHistoryModal').then((m) => ({ default: m.MindsetHistoryModal }))
+);
+const MissedTasksModal = lazy(() =>
+  import('./components/MissedTasksModal').then((m) => ({ default: m.MissedTasksModal }))
+);
+const ProgressHistoryModal = lazy(() =>
+  import('./components/ProgressHistoryModal').then((m) => ({ default: m.ProgressHistoryModal }))
+);
+const TaskHistoryModal = lazy(() =>
+  import('./components/TaskHistoryModal').then((m) => ({ default: m.TaskHistoryModal }))
+);
+
+let googleAuthModulePromise: Promise<typeof import('./services/googleAuth')> | null = null;
+function loadGoogleAuth() {
+  return (googleAuthModulePromise ??= import('./services/googleAuth'));
+}
+
+let cloudSyncModulePromise: Promise<typeof import('./services/cloudSync')> | null = null;
+function loadCloudSync() {
+  return (cloudSyncModulePromise ??= import('./services/cloudSync'));
+}
+
+function clearCachedAccessToken(): void {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem('cadence-gws-token-v3');
+    } catch {
+      // ignore storage errors
+    }
+  }
+  void loadGoogleAuth().then((m) => m.clearCachedAccessToken());
+}
+
+async function getAccessToken(): Promise<string | null> {
+  const fastToken = readStoredAccessTokenSync();
+  if (fastToken) return fastToken;
+  const mod = await loadGoogleAuth();
+  return mod.getAccessToken();
+}
 
 const STORAGE_KEYS = {
   theme: 'cadence-theme',
@@ -122,13 +151,13 @@ const STORAGE_KEYS = {
   habitsPausedSince: 'cadence-habits-paused-since-v1',
   habitPausedDates: 'cadence-habit-paused-dates-v1',
   habitScheduleOverrides: 'cadence-habit-schedule-overrides-v1',
+  eventsCache: 'cadence-events-cache-v1',
+  tasksCache: 'cadence-tasks-cache-v1',
+  taskListIdsCache: 'cadence-tasklist-ids-v1',
 } as const;
 
 function getTodayDateString(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-    now.getDate()
-  ).padStart(2, '0')}`;
+  return toLocalDateKey(new Date());
 }
 
 function loadJsonFromStorage<T>(key: string): T | null {
@@ -140,6 +169,18 @@ function loadJsonFromStorage<T>(key: string): T | null {
   } catch {
     return null;
   }
+}
+
+function useEffectAfterMount(effect: () => void, deps: unknown[]): void {
+  const didMountRef = useRef(false);
+  useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    effect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
 }
 
 export default function App() {
@@ -159,7 +200,13 @@ export default function App() {
   });
 
   useEffect(() => {
-    applyThemeToDocument(document, isDark);
+    const currentlyDark = document.documentElement.classList.contains('dark');
+    if (currentlyDark !== isDark) {
+      applyThemeToDocument(document, isDark);
+    }
+  }, [isDark]);
+
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.theme, isDark ? 'dark' : 'light');
     } catch {
@@ -167,23 +214,85 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Google Workspace Auth + persisted Firebase Auth (for live Firestore cloud sync)
+  // Google Workspace Auth + persisted Firebase Auth (with 0ms local hint so TopBar never flickers)
+  const [cachedUserHint, setCachedUserHint] = useState<CachedUserHint | null>(() =>
+    readCachedUserHint()
+  );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [needsAuth, setNeedsAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(() => !readStoredAccessTokenSync());
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [isCloudReady, setIsCloudReady] = useState(false);
+  const effectiveUser = user ?? cachedUserHint;
 
-  // Calendar & Tasks state (no placeholder data — populated from Google Workspace or user actions)
-  const [events, setEvents] = useState<CalendarEventItem[]>([]);
-  const [isLoadingCalendar, setIsLoadingCalendar] = useState(false);
-  const [tasks, setTasks] = useState<TodoTaskItem[]>([]);
-  const [taskListIds, setTaskListIds] = useState<Record<ChecklistCategory, string>>({
-    daily_life: 'preview-daily',
-    study_uni: 'preview-study',
+  // Calendar & Tasks state (cached locally for instant mobile/PWA resume; synced with Google Workspace)
+  const [events, setEvents] = useState<CalendarEventItem[]>(() => {
+    const saved = loadJsonFromStorage<CalendarEventItem[]>(STORAGE_KEYS.eventsCache);
+    return Array.isArray(saved)
+      ? saved.filter((ev) => ev.source === 'google' && !ev.id.startsWith('opt-'))
+      : [];
   });
+  const [isLoadingCalendar, setIsLoadingCalendar] = useState(false);
+  const [tasks, setTasks] = useState<TodoTaskItem[]>(() => {
+    const saved = loadJsonFromStorage<TodoTaskItem[]>(STORAGE_KEYS.tasksCache);
+    return Array.isArray(saved)
+      ? saved.filter((t) => t.source === 'google' && !t.id.startsWith('opt-'))
+      : [];
+  });
+  const [taskListIds, setTaskListIds] = useState<Record<ChecklistCategory, string>>(() => {
+    const saved = loadJsonFromStorage<Record<ChecklistCategory, string>>(
+      STORAGE_KEYS.taskListIdsCache
+    );
+    if (saved?.daily_life && saved?.study_uni) {
+      return saved;
+    }
+    return {
+      daily_life: 'preview-daily',
+      study_uni: 'preview-study',
+    };
+  });
+  const taskListIdsRef = useRef(taskListIds);
+  taskListIdsRef.current = taskListIds;
   const [isLoadingTasks, setIsLoadingTasks] = useState(false);
+
+  useEffectAfterMount(() => {
+    try {
+      const cacheable = events.filter(
+        (ev) => ev.source === 'google' && !ev.id.startsWith('opt-')
+      );
+      window.localStorage.setItem(STORAGE_KEYS.eventsCache, JSON.stringify(cacheable));
+    } catch {
+      // ignore storage errors
+    }
+  }, [events]);
+
+  useEffectAfterMount(() => {
+    try {
+      const cacheable = tasks.filter(
+        (t) => t.source === 'google' && !t.id.startsWith('opt-')
+      );
+      window.localStorage.setItem(STORAGE_KEYS.tasksCache, JSON.stringify(cacheable));
+    } catch {
+      // ignore storage errors
+    }
+  }, [tasks]);
+
+  useEffectAfterMount(() => {
+    try {
+      if (
+        !taskListIds.daily_life.startsWith('preview-') &&
+        !taskListIds.study_uni.startsWith('preview-')
+      ) {
+        window.localStorage.setItem(
+          STORAGE_KEYS.taskListIdsCache,
+          JSON.stringify(taskListIds)
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [taskListIds]);
 
   // Persisted manual Canvas state (modules, assignments, exams)
   const [hasCustomPastedCanvas, setHasCustomPastedCanvas] = useState<boolean>(() =>
@@ -228,7 +337,7 @@ export default function App() {
     return new Set(Array.isArray(saved) ? saved : []);
   });
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.modules, JSON.stringify(modules));
     } catch {
@@ -236,7 +345,7 @@ export default function App() {
     }
   }, [modules]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.assignments,
@@ -247,7 +356,7 @@ export default function App() {
     }
   }, [assignments]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.exams, JSON.stringify(exams));
     } catch {
@@ -255,7 +364,7 @@ export default function App() {
     }
   }, [exams]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.dismissedExams,
@@ -266,7 +375,7 @@ export default function App() {
     }
   }, [dismissedExamIds]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.hasCustomImport,
@@ -333,7 +442,6 @@ export default function App() {
   const [isHabitHistoryOpen, setIsHabitHistoryOpen] = useState(false);
   const [isHabitEditorOpen, setIsHabitEditorOpen] = useState(false);
   const [isMissedModalOpen, setIsMissedModalOpen] = useState(false);
-  const [reviewNow, setReviewNow] = useState<Date>(() => new Date());
   const autoOpenedMissedDayRef = useRef<string | null>(null);
   const [taskHistory, setTaskHistory] = useState<TaskHistoryEntry[]>(() => {
     const saved = loadJsonFromStorage<TaskHistoryEntry[]>(STORAGE_KEYS.taskHistory);
@@ -360,7 +468,7 @@ export default function App() {
     );
   }, [assignments]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.taskHistory,
@@ -371,7 +479,7 @@ export default function App() {
     }
   }, [taskHistory]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.progressResetAt,
@@ -397,7 +505,7 @@ export default function App() {
     return [];
   });
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.mindsetLogs,
@@ -477,7 +585,7 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.habits, JSON.stringify(habits));
     } catch {
@@ -485,7 +593,7 @@ export default function App() {
     }
   }, [habits]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.habitLogs, JSON.stringify(habitLogs));
     } catch {
@@ -493,7 +601,7 @@ export default function App() {
     }
   }, [habitLogs]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.habitsPausedSince,
@@ -504,7 +612,7 @@ export default function App() {
     }
   }, [habitsPausedSince]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.habitPausedDates,
@@ -515,7 +623,7 @@ export default function App() {
     }
   }, [habitPausedDates]);
 
-  useEffect(() => {
+  useEffectAfterMount(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEYS.habitScheduleOverrides,
@@ -799,30 +907,49 @@ export default function App() {
           if (!silent) setIsLoadingCalendar(false);
         });
 
-      const tasksPromise = ensureDualGoogleTaskLists(token)
-        .then(async (listIds) => {
-          setTaskListIds(listIds);
-          const googleTasks = await fetchGoogleTasks(token, listIds);
-          setTasks((prev) => {
-            const remoteFiltered = googleTasks.filter(
-              (t) => !deletedRemoteIdsRef.current.has(t.id)
-            );
-            const pendingLocal = prev.filter(
-              (t) =>
-                inFlightTaskCreationsRef.current.has(t.id) &&
-                !deletedTempIdsRef.current.has(t.id)
-            );
-            if (pendingLocal.length === 0) return remoteFiltered;
-            const merged = [...remoteFiltered];
-            const seen = new Set(merged.map((t) => t.id));
-            for (const localTask of pendingLocal) {
-              if (!seen.has(localTask.id)) {
-                merged.unshift(localTask);
-              }
+      const knownListIds = taskListIdsRef.current;
+      const hasKnownListIds =
+        !options?.forceRefreshCalendars &&
+        !knownListIds.daily_life.startsWith('preview-') &&
+        !knownListIds.study_uni.startsWith('preview-');
+
+      const tasksPromise = (async () => {
+        let googleTasks: TodoTaskItem[];
+        if (hasKnownListIds) {
+          try {
+            googleTasks = await fetchGoogleTasks(token, knownListIds);
+          } catch (err) {
+            if (err instanceof GoogleApiAuthError) throw err;
+            const freshListIds = await ensureDualGoogleTaskLists(token);
+            setTaskListIds(freshListIds);
+            googleTasks = await fetchGoogleTasks(token, freshListIds);
+          }
+        } else {
+          const freshListIds = await ensureDualGoogleTaskLists(token);
+          setTaskListIds(freshListIds);
+          googleTasks = await fetchGoogleTasks(token, freshListIds);
+        }
+
+        setTasks((prev) => {
+          const remoteFiltered = googleTasks.filter(
+            (t) => !deletedRemoteIdsRef.current.has(t.id)
+          );
+          const pendingLocal = prev.filter(
+            (t) =>
+              inFlightTaskCreationsRef.current.has(t.id) &&
+              !deletedTempIdsRef.current.has(t.id)
+          );
+          if (pendingLocal.length === 0) return remoteFiltered;
+          const merged = [...remoteFiltered];
+          const seen = new Set(merged.map((t) => t.id));
+          for (const localTask of pendingLocal) {
+            if (!seen.has(localTask.id)) {
+              merged.unshift(localTask);
             }
-            return merged;
-          });
-        })
+          }
+          return merged;
+        });
+      })()
         .catch(handleErr)
         .finally(() => {
           if (!silent) setIsLoadingTasks(false);
@@ -894,25 +1021,82 @@ export default function App() {
     taskHistory,
   };
 
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (signedInUser, accessToken) => {
-        setUser(signedInUser);
-        setNeedsAuth(false);
-        setAuthReady(true);
-        void loadGoogleWorkspaceData(accessToken);
-      },
-      () => {
-        setNeedsAuth(true);
-        setAuthReady(true);
-      },
-      (firebaseUser) => {
-        setUser(firebaseUser);
-        setAuthReady(true);
-      }
-    );
+  const startupSyncedTokenRef = useRef<string | null>(null);
+  const hasCachedWorkspaceRef = useRef<boolean>(
+    events.length > 0 || tasks.length > 0 || Boolean(cachedUserHint)
+  );
 
-    return () => unsubscribe();
+  useEffect(() => {
+    // 1. Fire Google Calendar & Tasks sync at 0ms from cached localStorage token (no Firebase wait!)
+    const immediateToken = readStoredAccessTokenSync();
+    if (immediateToken) {
+      startupSyncedTokenRef.current = immediateToken;
+      void loadGoogleWorkspaceData(immediateToken, true);
+    }
+
+    // 2. Defer Firebase Auth/Firestore initialization cleanly until after first paint
+    let cancelled = false;
+    let unsubscribeAuth: (() => void) | null = null;
+    void loadGoogleAuth().then(({ initAuth }) => {
+      if (cancelled) return;
+      unsubscribeAuth = initAuth(
+        (signedInUser, accessToken) => {
+          setUser(signedInUser);
+          setCachedUserHint(null);
+          setNeedsAuth(false);
+          setAuthReady(true);
+          if (startupSyncedTokenRef.current !== accessToken) {
+            startupSyncedTokenRef.current = accessToken;
+            void loadGoogleWorkspaceData(
+              accessToken,
+              hasCachedWorkspaceRef.current
+            );
+          }
+        },
+        () => {
+          setNeedsAuth(true);
+          setAuthReady(true);
+        },
+        (firebaseUser) => {
+          setUser(firebaseUser);
+          if (!firebaseUser) {
+            setCachedUserHint(null);
+          }
+          setAuthReady(true);
+        }
+      );
+    });
+
+    // 3. Quietly warm lazy UI chunks on browser idle so modals & Canvas tab open in 0ms
+    const warmLazyChunks = () => {
+      if (cancelled) return;
+      void import('./components/ConfirmActionModal');
+      void import('./components/CanvasImportPage');
+      void import('./components/MissedTasksModal');
+      void import('./components/TaskHistoryModal');
+    };
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      idleId = idleWindow.requestIdleCallback(warmLazyChunks, { timeout: 1500 });
+    } else {
+      timerId = window.setTimeout(warmLazyChunks, 600);
+    }
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeAuth) unsubscribeAuth();
+      if (idleId !== null && typeof idleWindow.cancelIdleCallback === 'function') {
+        idleWindow.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -935,6 +1119,19 @@ export default function App() {
 
     const startSync = async () => {
       try {
+        const cloudSync = await loadCloudSync();
+        if (cancelled) return;
+        const {
+          buildHabitLogsMap,
+          buildHabitOverridesMap,
+          buildProfileFingerprint,
+          buildRecordMap,
+          ensureUserWorkspaceInitialized,
+          serial,
+          subscribeToCloudWorkspace,
+          toFirestoreDocId,
+        } = cloudSync;
+
         const snapshot = latestLocalRef.current;
         const result = await ensureUserWorkspaceInitialized(user, snapshot);
         if (cancelled) return;
@@ -1067,13 +1264,15 @@ export default function App() {
       if (uniqueIds.length === 0) return;
       for (const id of uniqueIds) {
         deletedTaskHistoryIdsRef.current.add(id);
-        cloudTaskHistoryMapRef.current.delete(toFirestoreDocId(id));
       }
       setTaskHistory((prev) => removeTaskIdsFromHistory(prev, uniqueIds));
       if (cloudUid && isCloudReady) {
-        void deleteTaskHistoryDocs(cloudUid, uniqueIds).catch(
-          handleCloudWriteError
-        );
+        void loadCloudSync().then(({ deleteTaskHistoryDocs, toFirestoreDocId }) => {
+          for (const id of uniqueIds) {
+            cloudTaskHistoryMapRef.current.delete(toFirestoreDocId(id));
+          }
+          return deleteTaskHistoryDocs(cloudUid, uniqueIds);
+        }).catch(handleCloudWriteError);
       }
     },
     [cloudUid, isCloudReady, handleCloudWriteError]
@@ -1098,14 +1297,13 @@ export default function App() {
   // Debounced, no-op-guarded Firestore diff writers (never write on keystrokes)
   useEffect(() => {
     if (!cloudUid || !user || !isCloudReady || !loadedSlicesRef.current.has('profile')) return;
-    const nextHash = buildProfileFingerprint(profileMeta);
-    if (nextHash === cloudProfileHashRef.current) return;
     const timer = window.setTimeout(() => {
-      void writeProfileUpdate(user, profileMeta)
-        .then(() => {
-          cloudProfileHashRef.current = nextHash;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildProfileFingerprint, writeProfileUpdate }) => {
+        const nextHash = buildProfileFingerprint(profileMeta);
+        if (nextHash === cloudProfileHashRef.current) return;
+        await writeProfileUpdate(user, profileMeta);
+        cloudProfileHashRef.current = nextHash;
+      }).catch(handleCloudWriteError);
     }, 800);
     return () => window.clearTimeout(timer);
   }, [cloudUid, user, isCloudReady, profileMeta, handleCloudWriteError]);
@@ -1113,15 +1311,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('modules')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, modules, (m) => toFirestoreDocId(m.id), serial.module);
-      const prevMap = cloudModulesMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'modules', prevMap, nextMap, (p) =>
-        stripImmutableFields(p)
-      )
-        .then(() => {
-          cloudModulesMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff, toFirestoreDocId }) => {
+        const nextMap = buildRecordMap(cloudUid, modules, (m) => toFirestoreDocId(m.id), serial.module);
+        const prevMap = cloudModulesMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'modules', prevMap, nextMap, (p) =>
+          stripImmutableFields(p)
+        );
+        cloudModulesMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, modules, handleCloudWriteError]);
@@ -1129,15 +1326,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('assignments')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, assignments, (a) => toFirestoreDocId(a.id), serial.assignment);
-      const prevMap = cloudAssignmentsMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'assignments', prevMap, nextMap, (p) =>
-        stripImmutableFields(p)
-      )
-        .then(() => {
-          cloudAssignmentsMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff, toFirestoreDocId }) => {
+        const nextMap = buildRecordMap(cloudUid, assignments, (a) => toFirestoreDocId(a.id), serial.assignment);
+        const prevMap = cloudAssignmentsMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'assignments', prevMap, nextMap, (p) =>
+          stripImmutableFields(p)
+        );
+        cloudAssignmentsMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, assignments, handleCloudWriteError]);
@@ -1145,15 +1341,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('exams')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, exams, (e) => toFirestoreDocId(e.id), serial.exam);
-      const prevMap = cloudExamsMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'exams', prevMap, nextMap, (p) =>
-        stripImmutableFields(p)
-      )
-        .then(() => {
-          cloudExamsMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff, toFirestoreDocId }) => {
+        const nextMap = buildRecordMap(cloudUid, exams, (e) => toFirestoreDocId(e.id), serial.exam);
+        const prevMap = cloudExamsMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'exams', prevMap, nextMap, (p) =>
+          stripImmutableFields(p)
+        );
+        cloudExamsMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, exams, handleCloudWriteError]);
@@ -1161,15 +1356,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('habits')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, habits, (h) => toFirestoreDocId(h.id), serial.habit);
-      const prevMap = cloudHabitsMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'habits', prevMap, nextMap, (p) =>
-        stripImmutableFields(p)
-      )
-        .then(() => {
-          cloudHabitsMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff, toFirestoreDocId }) => {
+        const nextMap = buildRecordMap(cloudUid, habits, (h) => toFirestoreDocId(h.id), serial.habit);
+        const prevMap = cloudHabitsMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'habits', prevMap, nextMap, (p) =>
+          stripImmutableFields(p)
+        );
+        cloudHabitsMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, habits, handleCloudWriteError]);
@@ -1177,15 +1371,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('habitLogs')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildHabitLogsMap(cloudUid, habitLogs);
-      const prevMap = cloudHabitLogsMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'habitLogs', prevMap, nextMap, (p) =>
-        stripImmutableFields(p, ['date'])
-      )
-        .then(() => {
-          cloudHabitLogsMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildHabitLogsMap, stripImmutableFields, syncSubcollectionDiff }) => {
+        const nextMap = buildHabitLogsMap(cloudUid, habitLogs);
+        const prevMap = cloudHabitLogsMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'habitLogs', prevMap, nextMap, (p) =>
+          stripImmutableFields(p, ['date'])
+        );
+        cloudHabitLogsMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 800);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, habitLogs, handleCloudWriteError]);
@@ -1193,15 +1386,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('habitOverrides')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildHabitOverridesMap(cloudUid, habitScheduleOverrides);
-      const prevMap = cloudHabitOverridesMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'habitOverrides', prevMap, nextMap, (p) =>
-        stripImmutableFields(p, ['habitId', 'date'])
-      )
-        .then(() => {
-          cloudHabitOverridesMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildHabitOverridesMap, stripImmutableFields, syncSubcollectionDiff }) => {
+        const nextMap = buildHabitOverridesMap(cloudUid, habitScheduleOverrides);
+        const prevMap = cloudHabitOverridesMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'habitOverrides', prevMap, nextMap, (p) =>
+          stripImmutableFields(p, ['habitId', 'date'])
+        );
+        cloudHabitOverridesMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 800);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, habitScheduleOverrides, handleCloudWriteError]);
@@ -1209,15 +1401,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('mindsetLogs')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, mindsetLogs, (m) => m.date, serial.mindset);
-      const prevMap = cloudMindsetLogsMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'mindsetLogs', prevMap, nextMap, (p) =>
-        stripImmutableFields(p, ['date'])
-      )
-        .then(() => {
-          cloudMindsetLogsMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff }) => {
+        const nextMap = buildRecordMap(cloudUid, mindsetLogs, (m) => m.date, serial.mindset);
+        const prevMap = cloudMindsetLogsMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'mindsetLogs', prevMap, nextMap, (p) =>
+          stripImmutableFields(p, ['date'])
+        );
+        cloudMindsetLogsMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, mindsetLogs, handleCloudWriteError]);
@@ -1225,15 +1416,14 @@ export default function App() {
   useEffect(() => {
     if (!cloudUid || !isCloudReady || !loadedSlicesRef.current.has('taskHistory')) return;
     const timer = window.setTimeout(() => {
-      const nextMap = buildRecordMap(cloudUid, taskHistory, (t) => toFirestoreDocId(t.id), serial.taskHistory);
-      const prevMap = cloudTaskHistoryMapRef.current;
-      void syncSubcollectionDiff(cloudUid, 'taskHistory', prevMap, nextMap, (p) =>
-        stripImmutableFields(p)
-      )
-        .then(() => {
-          cloudTaskHistoryMapRef.current = nextMap;
-        })
-        .catch(handleCloudWriteError);
+      void loadCloudSync().then(async ({ buildRecordMap, serial, stripImmutableFields, syncSubcollectionDiff, toFirestoreDocId }) => {
+        const nextMap = buildRecordMap(cloudUid, taskHistory, (t) => toFirestoreDocId(t.id), serial.taskHistory);
+        const prevMap = cloudTaskHistoryMapRef.current;
+        await syncSubcollectionDiff(cloudUid, 'taskHistory', prevMap, nextMap, (p) =>
+          stripImmutableFields(p)
+        );
+        cloudTaskHistoryMapRef.current = nextMap;
+      }).catch(handleCloudWriteError);
     }, 1200);
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, taskHistory, handleCloudWriteError]);
@@ -1283,11 +1473,16 @@ export default function App() {
     setIsLoggingIn(true);
     setWorkspaceError(null);
     try {
+      const { googleSignIn } = await loadGoogleAuth();
       const res = await googleSignIn('zidansaeb73@gmail.com');
       if (res) {
         setUser(res.user);
+        setCachedUserHint(null);
         setNeedsAuth(false);
-        await loadGoogleWorkspaceData(res.accessToken);
+        await loadGoogleWorkspaceData(
+          res.accessToken,
+          events.length > 0 || tasks.length > 0
+        );
       }
     } catch (err: unknown) {
       setWorkspaceError(
@@ -1298,13 +1493,35 @@ export default function App() {
     }
   };
 
+  const resolveWorkspaceToken = useCallback(async (): Promise<string | null> => {
+    const existing = await getAccessToken();
+    if (existing) return existing;
+    if (!user) return null;
+    const { ensureInteractiveAccessToken } = await loadGoogleAuth();
+    const refreshed = await ensureInteractiveAccessToken(user.email);
+    if (refreshed) {
+      setNeedsAuth(false);
+    }
+    return refreshed;
+  }, [user]);
+
   const handleLogout = async () => {
+    const { logout } = await loadGoogleAuth();
     await logout();
     clearGoogleCalendarListCache();
     fetchedCalendarWindowRef.current = null;
+    startupSyncedTokenRef.current = null;
     setPendingCalendarPlacement(null);
     deletedTaskHistoryIdsRef.current.clear();
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.eventsCache);
+      window.localStorage.removeItem(STORAGE_KEYS.tasksCache);
+      window.localStorage.removeItem(STORAGE_KEYS.taskListIdsCache);
+    } catch {
+      // ignore storage errors
+    }
     setUser(null);
+    setCachedUserHint(null);
     setNeedsAuth(true);
     setEvents([]);
     setTasks([]);
@@ -1314,7 +1531,7 @@ export default function App() {
     if (range) {
       activeRangeRef.current = range;
     }
-    const token = await getAccessToken();
+    const token = await resolveWorkspaceToken();
     if (!token) {
       setNeedsAuth(true);
       return;
@@ -1409,12 +1626,13 @@ export default function App() {
 
   // 100% local JSON import: NEVER auto-creates study tasks or study/work calendar blocks.
   // Only assignment submission due dates are plotted via CalendarOverview.
-  const handleImportJson = (rawJson: string): boolean => {
+  const handleImportJson = async (rawJson: string): Promise<boolean> => {
     setIngestError(null);
     setResetNotice(null);
     setLastIngestSummary(null);
 
     try {
+      const { parseManualCanvasJson } = await import('./utils/manualImport');
       const parsed = parseManualCanvasJson(rawJson);
       const plan = buildAutonomousPlan({
         incomingModules: parsed.modules,
@@ -1514,17 +1732,72 @@ export default function App() {
 
   const handleToggleAssignmentSubmitted = (assignmentId: string) => {
     const nowIso = new Date().toISOString();
+    const target = assignments.find((a) => a.id === assignmentId);
+    const nextSubmitted = target ? !target.submitted : false;
+
     setAssignments((prev) =>
       prev.map((a) => {
         if (a.id !== assignmentId) return a;
-        const nextSubmitted = !a.submitted;
+        const nextVal = !a.submitted;
         return {
           ...a,
-          submitted: nextSubmitted,
-          submittedAt: nextSubmitted ? nowIso : undefined,
+          submitted: nextVal,
+          submittedAt: nextVal ? nowIso : undefined,
         };
       })
     );
+
+    if (target && nextSubmitted) {
+      const matchingOpenTasks = findTasksMatchingAssignment(target, tasks).filter(
+        (t) => !t.completed
+      );
+      if (matchingOpenTasks.length > 0) {
+        const matchedIds = new Set(matchingOpenTasks.map((t) => t.id));
+        setTasks((prev) =>
+          prev.map((t) =>
+            matchedIds.has(t.id)
+              ? {
+                  ...t,
+                  completed: true,
+                  completedAt: nowIso,
+                  updatedAt: nowIso,
+                }
+              : t
+          )
+        );
+        if (isGoogleConnected) {
+          const remoteToComplete = matchingOpenTasks.filter(
+            (t) => t.source === 'google' && Boolean(t.taskListId)
+          );
+          if (remoteToComplete.length > 0) {
+            inFlightMutationCountRef.current += 1;
+            lastSyncAtRef.current = Date.now();
+            void (async () => {
+              try {
+                const token = await getAccessToken();
+                if (!token) throw new GoogleApiAuthError();
+                await Promise.all(
+                  remoteToComplete.map((t) =>
+                    toggleGoogleTask(token, t.taskListId!, t.id, true)
+                  )
+                );
+                lastSyncAtRef.current = Date.now();
+              } catch (err: unknown) {
+                if (err instanceof GoogleApiAuthError) {
+                  clearCachedAccessToken();
+                  setNeedsAuth(true);
+                }
+              } finally {
+                inFlightMutationCountRef.current = Math.max(
+                  0,
+                  inFlightMutationCountRef.current - 1
+                );
+              }
+            })();
+          }
+        }
+      }
+    }
   };
 
   const handleUpdateAssignmentNote = (assignmentId: string, note: string) => {
@@ -1664,7 +1937,7 @@ export default function App() {
       taskDraft: {
         title: titleVal,
         notes: prefill?.notes ?? '',
-        dueDate: prefill?.dueDate || dateVal || today,
+        dueDate: dateVal || prefill?.dueDate || today,
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,
@@ -1742,11 +2015,11 @@ export default function App() {
         return;
       }
 
-      if (task.source === 'google' && isGoogleConnected && task.taskListId) {
+      if (task.source === 'google' && user && task.taskListId) {
         inFlightMutationCountRef.current += 1;
         void (async () => {
           try {
-            const token = await getAccessToken();
+            const token = await resolveWorkspaceToken();
             if (!token) {
               throw new GoogleApiAuthError();
             }
@@ -1783,7 +2056,7 @@ export default function App() {
         })();
       }
     },
-    [isGoogleConnected]
+    [resolveWorkspaceToken, user]
   );
 
   const deleteTaskImmediately = useCallback(
@@ -1811,18 +2084,18 @@ export default function App() {
       const pendingTaskPromise = inFlightTaskCreationsRef.current.get(task.id);
       const needsRemoteTaskDelete =
         Boolean(pendingTaskPromise) ||
-        (task.source === 'google' && Boolean(task.taskListId) && isGoogleConnected);
+        (task.source === 'google' && Boolean(task.taskListId) && Boolean(user));
       const remoteEventsToDelete = pairedEvents.filter(
         (ev) =>
           inFlightEventCreationsRef.current.has(ev.id) ||
-          (ev.source === 'google' && isGoogleConnected)
+          (ev.source === 'google' && Boolean(user))
       );
 
       if (needsRemoteTaskDelete || remoteEventsToDelete.length > 0) {
         inFlightMutationCountRef.current += 1;
         void (async () => {
           try {
-            const token = await getAccessToken();
+            const token = await resolveWorkspaceToken();
             if (!token) throw new GoogleApiAuthError();
 
             if (pendingTaskPromise) {
@@ -1890,7 +2163,7 @@ export default function App() {
         })();
       }
     },
-    [events, isGoogleConnected, removeHistoryEntries]
+    [events, removeHistoryEntries, resolveWorkspaceToken, user]
   );
 
   const handleDeleteChecklistTask = (task: TodoTaskItem) => {
@@ -1907,29 +2180,82 @@ export default function App() {
   const handleRescheduleTask = useCallback(
     (task: TodoTaskItem, newDateKey: string) => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateKey)) return;
+      const nowIso = new Date().toISOString();
+      const pairedEvents = findPairedEventsForTask(task, events);
+      const pairedEventIds = new Set(pairedEvents.map((ev) => ev.id));
+
       setTasks((prev) =>
-        prev.map((t) => (t.id === task.id ? { ...t, due: newDateKey } : t))
+        prev.map((t) =>
+          t.id === task.id ? { ...t, due: newDateKey, updatedAt: nowIso } : t
+        )
       );
-      if (isGoogleConnected && task.source === 'google' && task.taskListId) {
-        const listId = task.taskListId;
+      if (pairedEventIds.size > 0) {
+        setEvents((prev) =>
+          prev.map((ev) =>
+            pairedEventIds.has(ev.id)
+              ? shiftCalendarEventToDate(ev, newDateKey)
+              : ev
+          )
+        );
+      }
+
+      const shouldSyncTask =
+        Boolean(user) && task.source === 'google' && Boolean(task.taskListId);
+      const remotePairedEvents = user
+        ? pairedEvents.filter((ev) => ev.source === 'google')
+        : [];
+
+      if (shouldSyncTask || remotePairedEvents.length > 0) {
+        inFlightMutationCountRef.current += 1;
+        lastSyncAtRef.current = Date.now();
         void (async () => {
           try {
-            const token = await getAccessToken();
-            if (token) {
-              await updateGoogleTaskDue(token, listId, task.id, newDateKey);
+            const token = await resolveWorkspaceToken();
+            if (!token) throw new GoogleApiAuthError();
+            await Promise.all([
+              shouldSyncTask && task.taskListId
+                ? updateGoogleTaskDue(token, task.taskListId, task.id, newDateKey)
+                : Promise.resolve(),
+              ...remotePairedEvents.map((ev) =>
+                updateGoogleCalendarEventDate(token, ev, newDateKey)
+              ),
+            ]);
+            lastSyncAtRef.current = Date.now();
+          } catch (err: unknown) {
+            if (err instanceof GoogleApiAuthError) {
+              clearCachedAccessToken();
+              setNeedsAuth(true);
             }
-          } catch {
-            // Keep optimistic reschedule; next sync reconciles if offline
+            setWorkspaceError(
+              err instanceof Error
+                ? err.message
+                : 'Could not reschedule in Google Workspace.'
+            );
+          } finally {
+            inFlightMutationCountRef.current = Math.max(
+              0,
+              inFlightMutationCountRef.current - 1
+            );
           }
         })();
       }
     },
-    [isGoogleConnected]
+    [events, resolveWorkspaceToken, user]
   );
 
   const overdueReviewTasks = useMemo(
-    () => getOverdueReviewTasks(tasks, todayKey, reviewNow),
-    [tasks, todayKey, reviewNow]
+    () =>
+      getOverdueReviewTasks(tasks, todayKey, {
+        events,
+        assignments,
+        history: taskHistory,
+      }),
+    [tasks, todayKey, events, assignments, taskHistory]
+  );
+
+  const overdueTaskIds = useMemo(
+    () => new Set(overdueReviewTasks.map((t) => t.id)),
+    [overdueReviewTasks]
   );
 
   const dismissMissedReview = useCallback(() => {
@@ -1941,15 +2267,10 @@ export default function App() {
     }
   }, [todayKey]);
 
-  // Periodically refresh local clock so crossing 21:00 triggers the end-of-day reminder
+  // Auto-open Missed Tasks popup only after workspace data loads and genuinely missed past-due tasks exist
   useEffect(() => {
-    const timer = window.setInterval(() => setReviewNow(new Date()), 5 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Auto-open the Missed Tasks reminder once per day when overdue tasks exist
-  useEffect(() => {
-    if (isLoadingTasks) return;
+    if (!authReady || isLoadingTasks || isLoadingCalendar) return;
+    if (cloudUid && !isCloudReady) return;
     if (overdueReviewTasks.length === 0) return;
     if (autoOpenedMissedDayRef.current === todayKey) return;
     const anyOtherModalOpen =
@@ -1971,7 +2292,11 @@ export default function App() {
     autoOpenedMissedDayRef.current = todayKey;
     setIsMissedModalOpen(true);
   }, [
+    authReady,
     isLoadingTasks,
+    isLoadingCalendar,
+    cloudUid,
+    isCloudReady,
     overdueReviewTasks.length,
     todayKey,
     pendingConfirmation,
@@ -2047,11 +2372,12 @@ export default function App() {
           ? confirmed.calendarDraft
           : null;
 
+      const hasAccount = Boolean(user);
       const optTaskId = taskDraft
-        ? `${isGoogleConnected ? 'opt-task' : 'preview-task'}-${stamp}`
+        ? `${hasAccount ? 'opt-task' : 'preview-task'}-${stamp}`
         : undefined;
       const optCalId = calDraft
-        ? `${isGoogleConnected ? 'opt-ev' : 'preview-ev'}-${stamp}`
+        ? `${hasAccount ? 'opt-ev' : 'preview-ev'}-${stamp}`
         : undefined;
 
       if (taskDraft && optTaskId) {
@@ -2066,7 +2392,7 @@ export default function App() {
           workType: taskDraft.workType,
           subjectId: taskDraft.subjectId,
           calendarEventId: optCalId,
-          source: isGoogleConnected ? 'google' : 'preview',
+          source: hasAccount ? 'google' : 'preview',
           updatedAt: new Date().toISOString(),
         };
         setTasks((prev) => [optimisticTask, ...prev]);
@@ -2112,7 +2438,7 @@ export default function App() {
           recurrenceSummary: calDraft.recurrenceRule
             ? formatRRuleHuman(calDraft.recurrenceRule, calDraft.date)
             : undefined,
-          source: isGoogleConnected ? 'google' : 'preview',
+          source: hasAccount ? 'google' : 'preview',
         };
         setEvents((prev) => [...prev, optimisticEvent]);
         if (!optTaskId && calDraft.linkedTaskId) {
@@ -2131,14 +2457,14 @@ export default function App() {
             )
           );
           if (
-            isGoogleConnected &&
+            hasAccount &&
             nextDue &&
             existingLinked &&
             existingLinked.source === 'google' &&
             existingLinked.taskListId &&
             !(existingLinked.due && existingLinked.due.trim().length > 0)
           ) {
-            void getAccessToken()
+            void resolveWorkspaceToken()
               .then((token) => {
                 if (token && existingLinked.taskListId) {
                   return updateGoogleTaskDue(
@@ -2155,16 +2481,17 @@ export default function App() {
         }
       }
 
-      if (!isGoogleConnected) {
+      if (!hasAccount) {
         return;
       }
 
       inFlightMutationCountRef.current += 1;
+      const sharedTokenPromise = resolveWorkspaceToken();
 
       const taskPromise: Promise<TodoTaskItem | null> =
         taskDraft && optTaskId
           ? (async () => {
-              const token = await getAccessToken();
+              const token = await sharedTokenPromise;
               if (!token) throw new GoogleApiAuthError();
 
               let activeListIds = taskListIds;
@@ -2243,7 +2570,7 @@ export default function App() {
       const eventPromise: Promise<CalendarEventItem | null> =
         calDraft && optCalId
           ? (async () => {
-              const token = await getAccessToken();
+              const token = await sharedTokenPromise;
               if (!token) throw new GoogleApiAuthError();
 
               const resolvedTask = await taskPromise.catch(() => null);
@@ -2361,18 +2688,18 @@ export default function App() {
 
       const pendingEvPromise = inFlightEventCreationsRef.current.get(ev.id);
       const needsRemoteEvDelete =
-        Boolean(pendingEvPromise) || (ev.source === 'google' && isGoogleConnected);
+        Boolean(pendingEvPromise) || (ev.source === 'google' && Boolean(user));
       const remoteTasksToDelete = pairedTasks.filter(
         (t) =>
           inFlightTaskCreationsRef.current.has(t.id) ||
-          (t.source === 'google' && Boolean(t.taskListId) && isGoogleConnected)
+          (t.source === 'google' && Boolean(t.taskListId) && Boolean(user))
       );
 
       if (needsRemoteEvDelete || remoteTasksToDelete.length > 0) {
         inFlightMutationCountRef.current += 1;
         void (async () => {
           try {
-            const token = await getAccessToken();
+            const token = await resolveWorkspaceToken();
             if (!token) throw new GoogleApiAuthError();
 
             if (pendingEvPromise) {
@@ -2505,7 +2832,7 @@ export default function App() {
       taskDraft: {
         title: cleanTitle,
         notes: draft.notes ?? '',
-        dueDate: draft.dueDate || draft.date,
+        dueDate: draft.date || draft.dueDate || '',
         category: cls.category,
         workType: cls.workType,
         subjectId: resolvedSubjectId,
@@ -2540,7 +2867,7 @@ export default function App() {
       <TopBar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        user={user}
+        user={effectiveUser}
         needsAuth={needsAuth}
         isLoggingIn={isLoggingIn}
         isDark={isDark}
@@ -2579,7 +2906,7 @@ export default function App() {
                   modules={modules}
                   todayKey={todayKey}
                   isLoading={isLoadingCalendar}
-                  isConnected={isGoogleConnected}
+                  isConnected={Boolean(effectiveUser)}
                   externalDraftPreview={externalDraftPreview}
                   placementDraft={pendingCalendarPlacement}
                   onCancelPlacement={() => setPendingCalendarPlacement(null)}
@@ -2602,6 +2929,7 @@ export default function App() {
                     historyCount={taskHistory.length}
                     isLoading={isLoadingTasks}
                     todayKey={todayKey}
+                    overdueTaskIds={overdueTaskIds}
                     onAddTask={handleOpenAddTask}
                     onToggleTask={handleToggleChecklistTask}
                     onDeleteTask={handleDeleteChecklistTask}
@@ -2689,100 +3017,130 @@ export default function App() {
 
         {activeSection === 'canvas' && (
           <div key="view-canvas" className="cadence-fade-in max-w-4xl mx-auto" data-testid="canvas-aligned-column">
-            <CanvasImportPage
-              assignments={assignments}
-              exams={displayExams}
-              modules={modules}
-              tasks={tasks}
-              taskHistory={taskHistory}
-              hasCustomPasted={hasCustomPastedCanvas}
-              isResetting={isResettingModule}
-              ingestError={ingestError}
-              resetNotice={resetNotice}
-              lastSummary={lastIngestSummary}
-              onImportJson={handleImportJson}
-              onResetForNextModule={handleResetForNextModule}
-              onChangeModules={setModules}
-              onScheduleStudyBlock={handleScheduleCanvasStudyBlock}
-              onScheduleExamPrepBlock={handleScheduleExamPrepBlock}
-              onAddManualAssignment={handleAddManualAssignment}
-              onToggleAssignmentSubmitted={handleToggleAssignmentSubmitted}
-              onUpdateAssignmentNote={handleUpdateAssignmentNote}
-              onDeleteAssignment={handleDeleteAssignment}
-              onAddManualExam={handleAddManualExam}
-              onUpdateExam={handleUpdateExam}
-              onDeleteExam={handleDeleteExam}
-            />
+            <Suspense fallback={null}>
+              <CanvasImportPage
+                assignments={assignments}
+                exams={displayExams}
+                modules={modules}
+                tasks={tasks}
+                taskHistory={taskHistory}
+                hasCustomPasted={hasCustomPastedCanvas}
+                isResetting={isResettingModule}
+                ingestError={ingestError}
+                resetNotice={resetNotice}
+                lastSummary={lastIngestSummary}
+                onImportJson={handleImportJson}
+                onResetForNextModule={handleResetForNextModule}
+                onChangeModules={setModules}
+                onScheduleStudyBlock={handleScheduleCanvasStudyBlock}
+                onScheduleExamPrepBlock={handleScheduleExamPrepBlock}
+                onAddManualAssignment={handleAddManualAssignment}
+                onToggleAssignmentSubmitted={handleToggleAssignmentSubmitted}
+                onUpdateAssignmentNote={handleUpdateAssignmentNote}
+                onDeleteAssignment={handleDeleteAssignment}
+                onAddManualExam={handleAddManualExam}
+                onUpdateExam={handleUpdateExam}
+                onDeleteExam={handleDeleteExam}
+              />
+            </Suspense>
           </div>
         )}
       </main>
 
-      <ConfirmActionModal
-        pending={pendingConfirmation}
-        modules={modules}
-        isSubmitting={isConfirmingAction}
-        onCancel={() => setPendingConfirmation(null)}
-        onConfirm={handleExecuteConfirmation}
-        onPlaceOnCalendar={(draft) => activateUpcomingPlacement(draft)}
-      />
+      {pendingConfirmation && (
+        <Suspense fallback={null}>
+          <ConfirmActionModal
+            pending={pendingConfirmation}
+            modules={modules}
+            isSubmitting={isConfirmingAction}
+            onCancel={() => setPendingConfirmation(null)}
+            onConfirm={handleExecuteConfirmation}
+            onPlaceOnCalendar={(draft) => activateUpcomingPlacement(draft)}
+          />
+        </Suspense>
+      )}
 
-      <TaskHistoryModal
-        isOpen={isHistoryOpen}
-        entries={taskHistory}
-        modules={modules}
-        onClose={() => setIsHistoryOpen(false)}
-        onDeleteEntry={handleDeleteHistoryEntry}
-      />
+      {isHistoryOpen && (
+        <Suspense fallback={null}>
+          <TaskHistoryModal
+            isOpen={isHistoryOpen}
+            entries={taskHistory}
+            modules={modules}
+            onClose={() => setIsHistoryOpen(false)}
+            onDeleteEntry={handleDeleteHistoryEntry}
+          />
+        </Suspense>
+      )}
 
-      <ProgressHistoryModal
-        isOpen={isProgressHistoryOpen}
-        tasks={tasks}
-        taskHistory={taskHistory}
-        assignments={assignments}
-        todayKey={todayKey}
-        resetAt={progressResetAt}
-        onClose={() => setIsProgressHistoryOpen(false)}
-        onResetProgress={handleResetWeeklyProgress}
-      />
+      {isProgressHistoryOpen && (
+        <Suspense fallback={null}>
+          <ProgressHistoryModal
+            isOpen={isProgressHistoryOpen}
+            tasks={tasks}
+            taskHistory={taskHistory}
+            assignments={assignments}
+            todayKey={todayKey}
+            resetAt={progressResetAt}
+            onClose={() => setIsProgressHistoryOpen(false)}
+            onResetProgress={handleResetWeeklyProgress}
+          />
+        </Suspense>
+      )}
 
-      <MindsetHistoryModal
-        isOpen={isMindsetHistoryOpen}
-        logs={mindsetLogs}
-        onClose={() => setIsMindsetHistoryOpen(false)}
-        onResetLogs={handleResetMindsetLogs}
-      />
+      {isMindsetHistoryOpen && (
+        <Suspense fallback={null}>
+          <MindsetHistoryModal
+            isOpen={isMindsetHistoryOpen}
+            logs={mindsetLogs}
+            onClose={() => setIsMindsetHistoryOpen(false)}
+            onResetLogs={handleResetMindsetLogs}
+          />
+        </Suspense>
+      )}
 
-      <HabitHistoryModal
-        isOpen={isHabitHistoryOpen}
-        habits={habits}
-        habitLogs={habitLogs}
-        scheduleOverrides={habitScheduleOverrides}
-        pausedDates={habitPausedDates}
-        pausedSince={habitsPausedSince}
-        onClose={() => setIsHabitHistoryOpen(false)}
-        onResetHistory={handleResetHabitLogs}
-      />
+      {isHabitHistoryOpen && (
+        <Suspense fallback={null}>
+          <HabitHistoryModal
+            isOpen={isHabitHistoryOpen}
+            habits={habits}
+            habitLogs={habitLogs}
+            scheduleOverrides={habitScheduleOverrides}
+            pausedDates={habitPausedDates}
+            pausedSince={habitsPausedSince}
+            onClose={() => setIsHabitHistoryOpen(false)}
+            onResetHistory={handleResetHabitLogs}
+          />
+        </Suspense>
+      )}
 
-      <HabitScheduleModal
-        isOpen={isHabitEditorOpen}
-        habits={habits}
-        scheduleOverrides={habitScheduleOverrides}
-        todayKey={todayKey}
-        onClose={() => setIsHabitEditorOpen(false)}
-        onToggleWeekday={handleToggleHabitWeekday}
-        onToggleDate={handleToggleHabitScheduleDate}
-        onAddHabit={(name, days) => handleAddHabit(name, days)}
-        onDeleteHabit={handleDeleteHabit}
-      />
+      {isHabitEditorOpen && (
+        <Suspense fallback={null}>
+          <HabitScheduleModal
+            isOpen={isHabitEditorOpen}
+            habits={habits}
+            scheduleOverrides={habitScheduleOverrides}
+            todayKey={todayKey}
+            onClose={() => setIsHabitEditorOpen(false)}
+            onToggleWeekday={handleToggleHabitWeekday}
+            onToggleDate={handleToggleHabitScheduleDate}
+            onAddHabit={(name, days) => handleAddHabit(name, days)}
+            onDeleteHabit={handleDeleteHabit}
+          />
+        </Suspense>
+      )}
 
-      <MissedTasksModal
-        isOpen={isMissedModalOpen}
-        tasks={overdueReviewTasks}
-        todayKey={todayKey}
-        onRescheduleTask={handleRescheduleTask}
-        onDeleteTask={deleteTaskImmediately}
-        onKeepInTodo={dismissMissedReview}
-      />
+      {isMissedModalOpen && (
+        <Suspense fallback={null}>
+          <MissedTasksModal
+            isOpen={isMissedModalOpen}
+            tasks={overdueReviewTasks}
+            todayKey={todayKey}
+            onRescheduleTask={handleRescheduleTask}
+            onDeleteTask={deleteTaskImmediately}
+            onKeepInTodo={dismissMissedReview}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

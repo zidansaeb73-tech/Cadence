@@ -1,12 +1,15 @@
-import type { User } from 'firebase/auth';
 import { Moon, Sun } from 'lucide-react';
 import type { NavSection } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
+interface TopBarUserInfo {
+  email?: string | null;
+}
+
 interface TopBarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
-  user: User | null;
+  user: TopBarUserInfo | null;
   needsAuth: boolean;
   isLoggingIn: boolean;
   isDark: boolean;

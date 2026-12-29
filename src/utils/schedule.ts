@@ -723,45 +723,200 @@ export function shiftDateKey(dateKey: string, daysDelta: number): string {
 }
 
 /**
- * Returns true during the end-of-day review window (21:00 or later local time).
+ * Shifts a calendar event's start/end strings onto `newDateKey` while preserving
+ * its local time-of-day, duration, all-day, or reminder structure.
  */
-export function isEndOfDayReviewWindow(now: Date = new Date()): boolean {
-  return now.getHours() >= 21;
+export function shiftCalendarEventToDate(
+  event: CalendarEventItem,
+  newDateKey: string
+): CalendarEventItem {
+  if (event.isAllDay) {
+    const startKey = toLocalDateKey(event.start);
+    const endKey = toLocalDateKey(event.end || event.start);
+    const spanDays =
+      startKey && endKey && endKey > startKey
+        ? Math.max(
+            0,
+            Math.round(
+              (parseLocalDateKey(endKey).getTime() -
+                parseLocalDateKey(startKey).getTime()) /
+                86_400_000
+            )
+          )
+        : 0;
+    return {
+      ...event,
+      start: newDateKey,
+      end: spanDays > 0 ? shiftDateKey(newDateKey, spanDays) : newDateKey,
+    };
+  }
+  if (event.isReminder) {
+    const reminderIso = new Date(`${newDateKey}T09:00:00`).toISOString();
+    return {
+      ...event,
+      start: reminderIso,
+      end: reminderIso,
+    };
+  }
+  const startDt = new Date(event.start);
+  const endDt = new Date(event.end);
+  const durationMs =
+    !Number.isNaN(startDt.getTime()) &&
+    !Number.isNaN(endDt.getTime()) &&
+    endDt.getTime() > startDt.getTime()
+      ? endDt.getTime() - startDt.getTime()
+      : 60 * 60 * 1000;
+  const [y, m, d] = newDateKey.split('-').map(Number);
+  const shiftedStart = new Date(
+    y,
+    (m || 1) - 1,
+    d || 1,
+    Number.isNaN(startDt.getTime()) ? 9 : startDt.getHours(),
+    Number.isNaN(startDt.getTime()) ? 0 : startDt.getMinutes(),
+    0,
+    0
+  );
+  const shiftedEnd = new Date(shiftedStart.getTime() + durationMs);
+  return {
+    ...event,
+    start: shiftedStart.toISOString(),
+    end: shiftedEnd.toISOString(),
+  };
+}
+
+export interface OverdueTaskContext {
+  events?: CalendarEventItem[];
+  assignments?: CanvasAssignmentItem[];
+  history?: TaskHistoryEntry[];
+  allTasks?: TodoTaskItem[];
+}
+
+function isTaskCoveredBySubmittedAssignment(
+  task: Pick<TodoTaskItem, 'title' | 'category' | 'workType'>,
+  assignments: CanvasAssignmentItem[],
+  allTasks: TodoTaskItem[],
+  history: TaskHistoryEntry[]
+): boolean {
+  if (assignments.length === 0) return false;
+  if (task.category !== 'study_uni' && task.workType !== 'assignment') return false;
+  const taskRawKey = normalizeKey(task.title);
+  const taskCleanKey = normalizeTaskEventLinkKey(task.title);
+  if (!taskRawKey && !taskCleanKey) return false;
+  const taskExplicitCode = extractCourseCodeFromText(task.title);
+
+  for (const assignment of assignments) {
+    const isCompleted =
+      Boolean(assignment.submitted) ||
+      resolveAssignmentCompletion(assignment, allTasks, history).isCompleted;
+    if (!isCompleted) continue;
+
+    const assignTitleKey = normalizeKey(assignment.title);
+    const assignCleanKey = normalizeTaskEventLinkKey(assignment.title);
+    const titleMatched =
+      (assignTitleKey.length >= 4 &&
+        (taskRawKey.includes(assignTitleKey) || taskCleanKey.includes(assignTitleKey))) ||
+      (assignCleanKey.length >= 4 &&
+        (taskCleanKey.includes(assignCleanKey) || taskRawKey.includes(assignCleanKey)));
+    if (!titleMatched) continue;
+
+    if (taskExplicitCode && !isGenericCourseLabel(assignment.courseCode)) {
+      if (normalizeKey(taskExplicitCode) !== normalizeKey(assignment.courseCode)) {
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
- * Returns true when an uncompleted task has an assigned due date strictly before todayKey.
- * Unscheduled tasks (no due date) are never overdue.
+ * Finds To-Do study/work tasks linked to a Canvas assignment by title and course code.
+ */
+export function findTasksMatchingAssignment(
+  assignment: CanvasAssignmentItem,
+  tasks: TodoTaskItem[]
+): TodoTaskItem[] {
+  const assignTitleKey = normalizeKey(assignment.title);
+  const assignCleanKey = normalizeTaskEventLinkKey(assignment.title);
+  if (!assignTitleKey && !assignCleanKey) return [];
+  const courseCode = isGenericCourseLabel(assignment.courseCode)
+    ? ''
+    : normalizeKey(assignment.courseCode);
+
+  return tasks.filter((task) => {
+    if (task.category !== 'study_uni' && task.workType !== 'assignment') return false;
+    const taskRawKey = normalizeKey(task.title);
+    const taskCleanKey = normalizeTaskEventLinkKey(task.title);
+    const titleMatched =
+      (assignTitleKey.length >= 4 &&
+        (taskRawKey.includes(assignTitleKey) || taskCleanKey.includes(assignTitleKey))) ||
+      (assignCleanKey.length >= 4 &&
+        (taskCleanKey.includes(assignCleanKey) || taskRawKey.includes(assignCleanKey)));
+    if (!titleMatched) return false;
+    if (courseCode) {
+      const explicitCode = extractCourseCodeFromText(task.title);
+      if (explicitCode && normalizeKey(explicitCode) !== courseCode) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/**
+ * Returns true ONLY when an uncompleted scheduled task's due date is strictly
+ * before todayKey and it is not already covered by a rescheduled paired calendar
+ * event (>= todayKey) or a submitted Canvas assignment.
+ * Today's tasks and unscheduled tasks are never marked missed/overdue.
  */
 export function isTaskOverdue(
-  task: Pick<TodoTaskItem, 'completed' | 'due'>,
-  todayKey: string
+  task: TodoTaskItem,
+  todayKey: string,
+  context?: OverdueTaskContext
 ): boolean {
   if (task.completed) return false;
   if (!task.due || !task.due.trim()) return false;
-  return toLocalDateKey(task.due) < todayKey;
+  if (toLocalDateKey(task.due) >= todayKey) return false;
+
+  if (context?.events && context.events.length > 0) {
+    const pairedEvents = findPairedEventsForTask(task, context.events);
+    if (pairedEvents.some((ev) => toLocalDateKey(ev.start) >= todayKey)) {
+      return false;
+    }
+  }
+
+  if (context?.assignments && context.assignments.length > 0) {
+    if (
+      isTaskCoveredBySubmittedAssignment(
+        task,
+        context.assignments,
+        context.allTasks ?? [],
+        context.history ?? []
+      )
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
- * Collects uncompleted scheduled tasks that should appear in the missed/overdue review popup:
- * - Always includes tasks whose due date is strictly before todayKey.
- * - During the end-of-day window (>= 21:00 local time), also includes tasks due todayKey.
- * Unscheduled and completed tasks are excluded. Sorted oldest due date first.
+ * Collects genuinely missed tasks (scheduled for a past date strictly before todayKey,
+ * still uncompleted, not rescheduled onto today/future on Calendar, and not submitted
+ * in Canvas). Sorted oldest due date first.
  */
 export function getOverdueReviewTasks(
   tasks: TodoTaskItem[],
   todayKey: string,
-  now: Date = new Date()
+  context?: OverdueTaskContext
 ): TodoTaskItem[] {
-  const includeToday = isEndOfDayReviewWindow(now);
+  const fullContext: OverdueTaskContext = {
+    ...context,
+    allTasks: context?.allTasks ?? tasks,
+  };
   return tasks
-    .filter((task) => {
-      if (task.completed) return false;
-      if (!task.due || !task.due.trim()) return false;
-      const dueKey = toLocalDateKey(task.due);
-      if (dueKey < todayKey) return true;
-      return includeToday && dueKey === todayKey;
-    })
+    .filter((task) => isTaskOverdue(task, todayKey, fullContext))
     .sort((a, b) => {
       const aKey = toLocalDateKey(a.due!);
       const bKey = toLocalDateKey(b.due!);
@@ -4383,3 +4538,53 @@ export function getCalendarBlockTextClamp(
   return { titleClampClass, subtitleClampClass };
 }
 
+export interface ClickedGridSlotInput {
+  dateKey: string;
+  todayKey: string;
+  clickedMin: number;
+  nowMinutes: number;
+  snapIntervalMin?: number;
+  gridStartMin?: number;
+  gridEndMin?: number;
+  defaultDurationMin?: number;
+  minDurationMin?: number;
+}
+
+/**
+ * Resolves the initial [startMin, endMin] when clicking a calendar grid block.
+ * If the clicked block is today and contains the live "now" red bar, snaps the start
+ * forward right after the red bar (nowMinutes + 1) when the grid block start already passed.
+ */
+export function resolveClickedGridSlotRange({
+  dateKey,
+  todayKey,
+  clickedMin,
+  nowMinutes,
+  snapIntervalMin = 30,
+  gridStartMin = 6 * 60,
+  gridEndMin = 24 * 60,
+  defaultDurationMin = 60,
+  minDurationMin = 15,
+}: ClickedGridSlotInput): { startMin: number; endMin: number } {
+  const safeSnap = Math.max(1, snapIntervalMin);
+  const rawDefaultStart = Math.floor(clickedMin / safeSnap) * safeSnap;
+  const maxDefaultStart = Math.max(gridStartMin, gridEndMin - defaultDurationMin);
+  let startMin = Math.max(gridStartMin, Math.min(rawDefaultStart, maxDefaultStart));
+
+  const clickedHour = Math.floor(clickedMin / 60);
+  const nowHour = Math.floor(nowMinutes / 60);
+  const isNowOnGrid = nowMinutes >= gridStartMin && nowMinutes < gridEndMin;
+
+  if (dateKey === todayKey && isNowOnGrid && clickedHour === nowHour) {
+    const rightAfterNow = Math.min(nowMinutes + 1, gridEndMin - minDurationMin);
+    if (rightAfterNow > startMin) {
+      startMin = rightAfterNow;
+    }
+  }
+
+  const endMin = Math.min(
+    gridEndMin,
+    Math.max(startMin + minDurationMin, startMin + defaultDurationMin)
+  );
+  return { startMin, endMin };
+}

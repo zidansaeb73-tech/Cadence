@@ -50,7 +50,7 @@ interface CanvasImportPageProps {
   ingestError: string | null;
   resetNotice: string | null;
   lastSummary: IngestSummary | null;
-  onImportJson: (rawJson: string) => boolean;
+  onImportJson: (rawJson: string) => boolean | Promise<boolean>;
   onResetForNextModule: () => Promise<void>;
   onChangeModules: (nextModules: AcademicModule[]) => void;
   onScheduleStudyBlock: (assignment: CanvasAssignmentItem) => void;
@@ -115,10 +115,10 @@ export function CanvasImportPage({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rawJson.trim() || isResetting) return;
-    const ok = onImportJson(rawJson);
+    const ok = await onImportJson(rawJson);
     if (ok) setRawJson('');
   };
 

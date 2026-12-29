@@ -4089,17 +4089,16 @@ test('buildHabitDateToggleWithAutoSync automatically duplicates single-date edit
   assert.equal(isHabitScheduledOnDate(habit, parseLocalDateKey('2027-01-29'), ov), true);
 });
 
-test('overdue and end-of-day review helpers exclude unscheduled and completed tasks', async () => {
+test('overdue review excludes today tasks (even late at night), unscheduled, completed, calendar-rescheduled, and submitted-assignment tasks', async () => {
   const {
+    findTasksMatchingAssignment,
     getOverdueReviewTasks,
-    isEndOfDayReviewWindow,
     isTaskOverdue,
+    shiftCalendarEventToDate,
     shiftDateKey,
   } = await import('./schedule');
 
   assert.equal(shiftDateKey('2026-12-31', 1), '2027-01-01');
-  assert.equal(isEndOfDayReviewWindow(new Date('2026-12-29T20:59:00')), false);
-  assert.equal(isEndOfDayReviewWindow(new Date('2026-12-29T21:00:00')), true);
 
   const tasks = [
     {
@@ -4147,26 +4146,182 @@ test('overdue and end-of-day review helpers exclude unscheduled and completed ta
       source: 'preview' as const,
       updatedAt: '2026-12-29T08:00:00',
     },
+    {
+      id: 'moved-on-calendar',
+      title: 'Linear Algebra practice',
+      due: '2026-12-27',
+      completed: false,
+      category: 'study_uni' as const,
+      calendarEventId: 'ev-moved',
+      source: 'google' as const,
+      updatedAt: '2026-12-27T08:00:00',
+    },
+    {
+      id: 'submitted-on-canvas',
+      title: 'Work · CS101 · Lab 4 Report',
+      due: '2026-12-28',
+      completed: false,
+      category: 'study_uni' as const,
+      workType: 'assignment' as const,
+      source: 'google' as const,
+      updatedAt: '2026-12-28T08:00:00',
+    },
   ];
 
+  const events = [
+    {
+      id: 'ev-moved',
+      calendarId: 'primary',
+      title: 'Linear Algebra practice',
+      start: '2026-12-30T10:00:00',
+      end: '2026-12-30T11:00:00',
+      isAllDay: false,
+      linkedTaskId: 'moved-on-calendar',
+      source: 'google' as const,
+    },
+  ];
+
+  const assignments = [
+    {
+      id: 'assign-lab4',
+      courseId: 'CS101',
+      courseCode: 'CS101',
+      courseName: 'Intro CS',
+      title: 'Lab 4 Report',
+      dueAt: '2026-12-28T23:59:00',
+      pointsPossible: 100,
+      rawDescription: '',
+      plainDescription: '',
+      hasDescription: false,
+      submitted: true,
+      source: 'canvas' as const,
+    },
+  ];
+
+  // Today's task, completed task, unscheduled task, future task -> never overdue
   assert.equal(isTaskOverdue(tasks[0], '2026-12-29'), true);
   assert.equal(isTaskOverdue(tasks[1], '2026-12-29'), false);
   assert.equal(isTaskOverdue(tasks[2], '2026-12-29'), false);
   assert.equal(isTaskOverdue(tasks[3], '2026-12-29'), false);
   assert.equal(isTaskOverdue(tasks[4], '2026-12-29'), false);
 
-  // Midday: only strictly past-due incomplete tasks trigger review
-  const midday = getOverdueReviewTasks(tasks, '2026-12-29', new Date('2026-12-29T14:00:00'));
+  // Paired calendar event moved to today/future OR Canvas assignment submitted -> excluded
+  assert.equal(isTaskOverdue(tasks[5], '2026-12-29', { events, assignments }), false);
+  assert.equal(isTaskOverdue(tasks[6], '2026-12-29', { events, assignments }), false);
+
+  const overdue = getOverdueReviewTasks(tasks, '2026-12-29', { events, assignments });
   assert.deepEqual(
-    midday.map((t) => t.id),
+    overdue.map((t) => t.id),
     ['past-open']
   );
 
-  // End of day (>= 21:00): includes past-due AND incomplete tasks due today (oldest first)
-  const night = getOverdueReviewTasks(tasks, '2026-12-29', new Date('2026-12-29T21:15:00'));
   assert.deepEqual(
-    night.map((t) => t.id),
-    ['past-open', 'today-open']
+    findTasksMatchingAssignment(assignments[0], tasks).map((t) => t.id),
+    ['submitted-on-canvas']
+  );
+
+  const shiftedTimed = shiftCalendarEventToDate(events[0], '2027-01-02');
+  assert.equal(shiftedTimed.start.startsWith('2027-01-02') || new Date(shiftedTimed.start).getFullYear() === 2027, true);
+  assert.equal(
+    new Date(shiftedTimed.end).getTime() - new Date(shiftedTimed.start).getTime(),
+    60 * 60 * 1000
+  );
+
+  const allDayEv = {
+    id: 'ev-all',
+    calendarId: 'primary',
+    title: 'All day block',
+    start: '2026-12-27',
+    end: '2026-12-28',
+    isAllDay: true,
+    source: 'google' as const,
+  };
+  const shiftedAllDay = shiftCalendarEventToDate(allDayEv, '2026-12-30');
+  assert.equal(shiftedAllDay.start, '2026-12-30');
+  assert.equal(shiftedAllDay.end, '2026-12-31');
+});
+
+test('resolveClickedGridSlotRange starts right after the red bar when clicking the current hour block today', async () => {
+  const { resolveClickedGridSlotRange } = await import('./schedule');
+
+  // Mobile/tap or hour-box click at 2 PM while red bar is at 2:21 PM -> 2:22 PM to 3:22 PM
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 14 * 60,
+      nowMinutes: 14 * 60 + 21,
+      snapIntervalMin: 60,
+    }),
+    { startMin: 14 * 60 + 22, endMin: 15 * 60 + 22 }
+  );
+
+  // Desktop click at 2:25 PM (floors to 2:00 PM under 30m snap) while red bar is at 2:21 PM -> 2:22 PM to 3:22 PM
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 14 * 60 + 15,
+      nowMinutes: 14 * 60 + 21,
+      snapIntervalMin: 30,
+    }),
+    { startMin: 14 * 60 + 22, endMin: 15 * 60 + 22 }
+  );
+
+  // Desktop click on 2:30 PM half-block when red bar is at 2:05 PM preserves 2:30 PM (already after red bar)
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 14 * 60 + 30,
+      nowMinutes: 14 * 60 + 5,
+      snapIntervalMin: 30,
+    }),
+    { startMin: 14 * 60 + 30, endMin: 15 * 60 + 30 }
+  );
+
+  // Earlier hour today (1 PM when now is 2:21 PM), future hour today (3 PM), or another day -> unchanged
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 13 * 60,
+      nowMinutes: 14 * 60 + 21,
+      snapIntervalMin: 60,
+    }),
+    { startMin: 13 * 60, endMin: 14 * 60 }
+  );
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 15 * 60,
+      nowMinutes: 14 * 60 + 21,
+      snapIntervalMin: 60,
+    }),
+    { startMin: 15 * 60, endMin: 16 * 60 }
+  );
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-30',
+      todayKey: '2026-12-29',
+      clickedMin: 14 * 60,
+      nowMinutes: 14 * 60 + 21,
+      snapIntervalMin: 60,
+    }),
+    { startMin: 14 * 60, endMin: 15 * 60 }
+  );
+
+  // Near midnight (11:50 PM) stays safely clamped inside grid with valid duration
+  assert.deepEqual(
+    resolveClickedGridSlotRange({
+      dateKey: '2026-12-29',
+      todayKey: '2026-12-29',
+      clickedMin: 23 * 60,
+      nowMinutes: 23 * 60 + 50,
+      snapIntervalMin: 60,
+    }),
+    { startMin: 23 * 60 + 45, endMin: 24 * 60 }
   );
 });
 
