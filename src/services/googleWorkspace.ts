@@ -517,6 +517,110 @@ function shiftIsoTimeToDateKey(rawIso: string, newDateKey: string): string {
   return shifted.toISOString();
 }
 
+export async function updateGoogleCalendarEventSchedule(
+  accessToken: string,
+  event: CalendarEventItem,
+  schedule: {
+    date: string;
+    startTime?: string;
+    endTime?: string;
+    isAllDay?: boolean;
+    isReminder?: boolean;
+  }
+): Promise<CalendarEventItem> {
+  const newDateKey = schedule.date.trim();
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  let startObj: { date?: string; dateTime?: string; timeZone?: string };
+  let endObj: { date?: string; dateTime?: string; timeZone?: string };
+
+  if (schedule.isAllDay) {
+    const startKey = event.start.slice(0, 10);
+    const endKey = (event.end || event.start).slice(0, 10);
+    const startMs = Date.parse(`${startKey}T00:00:00Z`);
+    const endMs = Date.parse(`${endKey}T00:00:00Z`);
+    const spanDays =
+      event.isAllDay &&
+      Number.isFinite(startMs) &&
+      Number.isFinite(endMs) &&
+      endMs > startMs
+        ? Math.max(1, Math.round((endMs - startMs) / 86_400_000))
+        : 1;
+    const [sy, sm, sd] = newDateKey.split('-').map(Number);
+    const nextEndDate = new Date(Date.UTC(sy, (sm || 1) - 1, (sd || 1) + spanDays))
+      .toISOString()
+      .slice(0, 10);
+    startObj = { date: newDateKey };
+    endObj = { date: nextEndDate };
+  } else if (schedule.isReminder) {
+    const reminderIso = new Date(`${newDateKey}T09:00:00`).toISOString();
+    startObj = { dateTime: reminderIso, timeZone };
+    endObj = { dateTime: reminderIso, timeZone };
+  } else if (schedule.startTime && /^\d{1,2}:\d{2}$/.test(schedule.startTime.trim())) {
+    const [y, m, d] = newDateKey.split('-').map(Number);
+    const [sh, sm] = schedule.startTime.trim().split(':').map(Number);
+    const nextStart = new Date(y, (m || 1) - 1, d || 1, sh, sm, 0, 0);
+    let nextEnd: Date;
+    if (schedule.endTime && /^\d{1,2}:\d{2}$/.test(schedule.endTime.trim())) {
+      const [eh, em] = schedule.endTime.trim().split(':').map(Number);
+      nextEnd = new Date(y, (m || 1) - 1, d || 1, eh, em, 0, 0);
+      if (nextEnd.getTime() <= nextStart.getTime()) {
+        nextEnd = new Date(nextStart.getTime() + 15 * 60 * 1000);
+      }
+    } else {
+      const origStartMs = new Date(event.start).getTime();
+      const origEndMs = new Date(event.end).getTime();
+      const durationMs =
+        !event.isAllDay &&
+        !event.isReminder &&
+        Number.isFinite(origStartMs) &&
+        Number.isFinite(origEndMs) &&
+        origEndMs > origStartMs
+          ? origEndMs - origStartMs
+          : 60 * 60 * 1000;
+      nextEnd = new Date(nextStart.getTime() + durationMs);
+    }
+    startObj = { dateTime: nextStart.toISOString(), timeZone };
+    endObj = { dateTime: nextEnd.toISOString(), timeZone };
+  } else {
+    return updateGoogleCalendarEventDate(accessToken, event, newDateKey);
+  }
+
+  const calendarId = event.calendarId || 'primary';
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      calendarId
+    )}/events/${encodeURIComponent(event.id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        start: startObj,
+        end: endObj,
+      }),
+    }
+  );
+
+  if (res.status === 401) {
+    throw new GoogleApiAuthError();
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Could not reschedule calendar event (${res.status}): ${errText}`);
+  }
+
+  const updated = (await res.json()) as GoogleCalendarEventRaw;
+  return {
+    ...event,
+    isAllDay: Boolean(schedule.isAllDay),
+    isReminder: Boolean(schedule.isReminder),
+    start: updated.start?.dateTime ?? updated.start?.date ?? startObj.dateTime ?? newDateKey,
+    end: updated.end?.dateTime ?? updated.end?.date ?? endObj.dateTime ?? newDateKey,
+  };
+}
+
 export async function updateGoogleCalendarEventDate(
   accessToken: string,
   event: CalendarEventItem,

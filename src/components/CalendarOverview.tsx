@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BookOpen,
+  CalendarClock,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -29,6 +31,7 @@ import type {
   TodoTaskItem,
 } from '../types';
 import {
+  buildEventReschedulePlacementDraft,
   buildSubmissionCalendarEvents,
   classifyTimetableActivity,
   computeDayEventLayout,
@@ -55,6 +58,7 @@ import {
   stripTimetableBookingIdLines,
   stripTimetableCourseId,
   toLocalDateKey,
+  type CalendarEventScheduleUpdate,
   type CalendarEventSymbolKind,
   type UpcomingSchedulePlacementDraft,
 } from '../utils/schedule';
@@ -80,6 +84,8 @@ export interface CalendarNewEventPrefill {
   lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
   isMoreOptions?: boolean;
   hideDragOption?: boolean;
+  rescheduleEventId?: string;
+  rescheduleTaskId?: string;
 }
 
 export interface QuickCalendarBlockDraft {
@@ -98,6 +104,8 @@ export interface QuickCalendarBlockDraft {
   linkedTaskId?: string;
   location?: string;
   lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  rescheduleEventId?: string;
+  rescheduleTaskId?: string;
 }
 
 export interface ExternalDraftPreview {
@@ -121,10 +129,15 @@ interface CalendarOverviewProps {
   externalDraftPreview?: ExternalDraftPreview | null;
   placementDraft?: UpcomingSchedulePlacementDraft | null;
   onCancelPlacement?: () => void;
+  onStartPlacement?: (draft: UpcomingSchedulePlacementDraft) => void;
   onRefresh: (range?: { timeMin: string; timeMax: string }) => void;
   onRangeChange: (range: { timeMin: string; timeMax: string }) => void;
   onOpenNewEvent: (prefill?: CalendarNewEventPrefill) => void;
   onQuickSaveEvent?: (draft: QuickCalendarBlockDraft) => Promise<void> | void;
+  onRescheduleEvent?: (
+    event: CalendarEventItem,
+    schedule: CalendarEventScheduleUpdate
+  ) => void;
   onRequestDeleteEvent: (event: CalendarEventItem) => void;
 }
 
@@ -241,6 +254,8 @@ interface PinnedDraftState {
   linkedTaskId?: string;
   location?: string;
   lockedContext?: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  rescheduleEventId?: string;
+  rescheduleTaskId?: string;
 }
 
 function isExistingTaskLockedContext(
@@ -274,6 +289,8 @@ function createPinnedDraftFromSlot(
       linkedTaskId: placement.linkedTaskId,
       location: placement.location,
       lockedContext: placement.lockedContext,
+      rescheduleEventId: placement.rescheduleEventId,
+      rescheduleTaskId: placement.rescheduleTaskId,
     };
   }
   return {
@@ -288,7 +305,17 @@ function createPinnedDraftFromSlot(
   };
 }
 
-type DragInteractionMode = 'create' | 'move' | 'resize-top' | 'resize-bottom';
+function isEditableCalendarEvent(ev: CalendarEventItem): boolean {
+  return !ev.id.startsWith('submission-ev-') && !ev.isReadOnlyCalendar;
+}
+
+type DragInteractionMode =
+  | 'create'
+  | 'move'
+  | 'resize-top'
+  | 'resize-bottom'
+  | 'event-move'
+  | 'event-resize-bottom';
 
 const CALM_EVENT_PALETTE: Record<
   string,
@@ -776,10 +803,12 @@ export function CalendarOverview({
   externalDraftPreview = null,
   placementDraft = null,
   onCancelPlacement,
+  onStartPlacement,
   onRefresh,
   onRangeChange,
   onOpenNewEvent,
   onQuickSaveEvent,
+  onRescheduleEvent,
   onRequestDeleteEvent,
 }: CalendarOverviewProps) {
   const [viewMode, setViewMode] = useState<CalendarViewMode>(() =>
@@ -787,6 +816,19 @@ export function CalendarOverview({
   );
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [selectedEvent, setSelectedEvent] = useState<CalendarEventItem | null>(null);
+  const [eventRescheduleDraft, setEventRescheduleDraft] = useState<{
+    date: string;
+    startTime: string;
+    endTime: string;
+    isReminder: boolean;
+    error: string | null;
+  } | null>(null);
+  const [eventDragPreview, setEventDragPreview] = useState<{
+    event: CalendarEventItem;
+    dateKey: string;
+    startMin: number;
+    endMin: number;
+  } | null>(null);
   const [hoveredPreview, setHoveredPreview] = useState<{
     event: CalendarEventItem;
     rect: DOMRect;
@@ -809,12 +851,20 @@ export function CalendarOverview({
     origStartMin: number;
     origEndMin: number;
     grabOffsetMin: number;
+    startClientX: number;
     startClientY: number;
     moved: boolean;
     colEl: HTMLElement;
     placement: UpcomingSchedulePlacementDraft | null;
+    targetEvent?: CalendarEventItem | null;
   } | null>(null);
   const suppressSlotClickRef = useRef(false);
+  const suppressEventClickRef = useRef(false);
+
+  // Reset inline reschedule form whenever the selected event changes or closes
+  useEffect(() => {
+    setEventRescheduleDraft(null);
+  }, [selectedEvent?.id]);
 
   const clearHoverPreview = useCallback(() => {
     setHoveredPreview(null);
@@ -823,6 +873,7 @@ export function CalendarOverview({
   const cancelDragSelection = useCallback(() => {
     dragContextRef.current = null;
     setDragSelection(null);
+    setEventDragPreview(null);
     setActiveInteraction(null);
   }, []);
 
@@ -895,7 +946,10 @@ export function CalendarOverview({
     const handlePointerMove = (e: PointerEvent) => {
       const ctx = dragContextRef.current;
       if (!ctx) return;
-      const moved = ctx.moved || Math.abs(e.clientY - ctx.startClientY) >= 4;
+      const moved =
+        ctx.moved ||
+        Math.abs(e.clientY - ctx.startClientY) >= 4 ||
+        Math.abs(e.clientX - ctx.startClientX) >= 6;
       const rect = ctx.colEl.getBoundingClientRect();
 
       if (ctx.mode === 'create') {
@@ -957,6 +1011,44 @@ export function CalendarOverview({
               }
             : prev
         );
+      } else if (ctx.mode === 'event-resize-bottom' && ctx.targetEvent) {
+        const nextEnd = clampGridMinutes(Math.max(ctx.origStartMin + SNAP_MINUTES, pointerMin));
+        ctx.currentMin = nextEnd;
+        setEventDragPreview({
+          event: ctx.targetEvent,
+          dateKey: ctx.dateKey,
+          startMin: ctx.origStartMin,
+          endMin: nextEnd,
+        });
+      } else if (ctx.mode === 'event-move' && ctx.targetEvent) {
+        let activeDateKey = ctx.dateKey;
+        let activeRect = rect;
+        for (const [colKey, colEl] of dayColRefs.current.entries()) {
+          const r = colEl.getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right) {
+            activeDateKey = colKey;
+            activeRect = r;
+            ctx.dateKey = colKey;
+            ctx.colEl = colEl;
+            break;
+          }
+        }
+        const movePointerMin = minutesFromClientY(e.clientY, activeRect, 'round');
+        const duration = Math.max(SNAP_MINUTES, ctx.origEndMin - ctx.origStartMin);
+        const desiredStart =
+          Math.round((movePointerMin - ctx.grabOffsetMin) / SNAP_MINUTES) * SNAP_MINUTES;
+        const nextStart = Math.max(
+          GRID_START_MIN,
+          Math.min(GRID_END_MIN - duration, desiredStart)
+        );
+        ctx.anchorMin = nextStart;
+        ctx.currentMin = nextStart + duration;
+        setEventDragPreview({
+          event: ctx.targetEvent,
+          dateKey: activeDateKey,
+          startMin: nextStart,
+          endMin: nextStart + duration,
+        });
       }
     };
 
@@ -964,6 +1056,7 @@ export function CalendarOverview({
       const ctx = dragContextRef.current;
       dragContextRef.current = null;
       setDragSelection(null);
+      setEventDragPreview(null);
       setActiveInteraction(null);
       if (!ctx) return;
 
@@ -973,6 +1066,10 @@ export function CalendarOverview({
       }, 250);
 
       if (ctx.mode === 'create') {
+        const placementDuration =
+          ctx.placement?.defaultDurationMin && ctx.placement.defaultDurationMin >= SNAP_MINUTES
+            ? ctx.placement.defaultDurationMin
+            : 60;
         if (ctx.moved) {
           const { startMin, endMin } = getNormalizedDragRange({
             dateKey: ctx.dateKey,
@@ -995,7 +1092,7 @@ export function CalendarOverview({
             snapIntervalMin: 30,
             gridStartMin: GRID_START_MIN,
             gridEndMin: GRID_END_MIN,
-            defaultDurationMin: 60,
+            defaultDurationMin: placementDuration,
             minDurationMin: SNAP_MINUTES,
           });
           setPinnedDraft(
@@ -1004,6 +1101,32 @@ export function CalendarOverview({
         }
         if (ctx.placement) {
           onCancelPlacement?.();
+        }
+      } else if (
+        (ctx.mode === 'event-move' || ctx.mode === 'event-resize-bottom') &&
+        ctx.targetEvent &&
+        ctx.moved
+      ) {
+        suppressEventClickRef.current = true;
+        window.setTimeout(() => {
+          suppressEventClickRef.current = false;
+        }, 250);
+        const origDateKey = toLocalDateKey(ctx.targetEvent.start);
+        const finalStartMin =
+          ctx.mode === 'event-move' ? ctx.anchorMin : ctx.origStartMin;
+        const finalEndMin = ctx.currentMin;
+        const changed =
+          ctx.dateKey !== origDateKey ||
+          finalStartMin !== ctx.origStartMin ||
+          finalEndMin !== ctx.origEndMin;
+        if (changed && onRescheduleEvent) {
+          onRescheduleEvent(ctx.targetEvent, {
+            date: ctx.dateKey,
+            startTime: minutesToHHMM(finalStartMin),
+            endTime: minutesToHHMM(Math.min(GRID_END_MIN - 1, finalEndMin)),
+            isAllDay: false,
+            isReminder: false,
+          });
         }
       }
     };
@@ -1027,7 +1150,7 @@ export function CalendarOverview({
       window.removeEventListener('blur', cancelDragSelection);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [activeInteraction, cancelDragSelection, onCancelPlacement]);
+  }, [activeInteraction, cancelDragSelection, onCancelPlacement, onRescheduleEvent, todayKeyProp]);
 
   const showHoverPreview = (
     event: CalendarEventItem,
@@ -1215,6 +1338,10 @@ export function CalendarOverview({
     const liveNow = new Date();
     const liveTodayKey = todayKeyProp ?? toLocalDateKey(liveNow);
     const liveNowMin = liveNow.getHours() * 60 + liveNow.getMinutes();
+    const placementDuration =
+      placementDraft?.defaultDurationMin && placementDraft.defaultDurationMin >= SNAP_MINUTES
+        ? placementDraft.defaultDurationMin
+        : 60;
     const { startMin, endMin } = resolveClickedGridSlotRange({
       dateKey,
       todayKey: liveTodayKey,
@@ -1223,7 +1350,7 @@ export function CalendarOverview({
       snapIntervalMin: 60,
       gridStartMin: GRID_START_MIN,
       gridEndMin: GRID_END_MIN,
-      defaultDurationMin: 60,
+      defaultDurationMin: placementDuration,
       minDurationMin: SNAP_MINUTES,
     });
     setPinnedDraft(
@@ -1257,6 +1384,7 @@ export function CalendarOverview({
       origStartMin: anchorMin,
       origEndMin: anchorMin + SNAP_MINUTES,
       grabOffsetMin: 0,
+      startClientX: e.clientX,
       startClientY: e.clientY,
       moved: false,
       colEl: e.currentTarget,
@@ -1294,10 +1422,60 @@ export function CalendarOverview({
       origStartMin: pinnedDraft.startMin,
       origEndMin: pinnedDraft.endMin,
       grabOffsetMin: pointerMin - pinnedDraft.startMin,
+      startClientX: e.clientX,
       startClientY: e.clientY,
       moved: false,
       colEl,
       placement: null,
+    };
+    setActiveInteraction(mode);
+  };
+
+  const startExistingEventDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    ev: CalendarEventItem,
+    dateKey: string,
+    mode: 'event-move' | 'event-resize-bottom'
+  ) => {
+    if (placementDraft || !onRescheduleEvent || !isEditableCalendarEvent(ev)) return;
+    if (ev.isAllDay || ev.isReminder) return;
+    if (e.button !== 0) return;
+    if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
+    const s = new Date(ev.start);
+    const endDt = new Date(ev.end);
+    if (Number.isNaN(s.getTime()) || Number.isNaN(endDt.getTime())) return;
+    const colEl = dayColRefs.current.get(dateKey);
+    if (!colEl) return;
+    e.stopPropagation();
+    e.preventDefault();
+    clearHoverPreview();
+    const origStartMin = Math.max(
+      GRID_START_MIN,
+      Math.min(GRID_END_MIN - SNAP_MINUTES, s.getHours() * 60 + s.getMinutes())
+    );
+    const origEndMin = Math.max(
+      origStartMin + SNAP_MINUTES,
+      Math.min(GRID_END_MIN, endDt.getHours() * 60 + endDt.getMinutes())
+    );
+    const pointerMin = minutesFromClientY(
+      e.clientY,
+      colEl.getBoundingClientRect(),
+      'round'
+    );
+    dragContextRef.current = {
+      mode,
+      dateKey,
+      anchorMin: origStartMin,
+      currentMin: origEndMin,
+      origStartMin,
+      origEndMin,
+      grabOffsetMin: pointerMin - origStartMin,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false,
+      colEl,
+      placement: null,
+      targetEvent: ev,
     };
     setActiveInteraction(mode);
   };
@@ -1357,6 +1535,8 @@ export function CalendarOverview({
         linkedTaskId: snapshot.linkedTaskId,
         location: snapshot.location,
         lockedContext: snapshot.lockedContext,
+        rescheduleEventId: snapshot.rescheduleEventId,
+        rescheduleTaskId: snapshot.rescheduleTaskId,
       });
       return;
     }
@@ -1376,6 +1556,8 @@ export function CalendarOverview({
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
       lockedContext: snapshot.lockedContext,
+      rescheduleEventId: snapshot.rescheduleEventId,
+      rescheduleTaskId: snapshot.rescheduleTaskId,
     });
   };
 
@@ -1401,8 +1583,10 @@ export function CalendarOverview({
       linkedTaskId: snapshot.linkedTaskId,
       location: snapshot.location,
       lockedContext: snapshot.lockedContext,
+      rescheduleEventId: snapshot.rescheduleEventId,
+      rescheduleTaskId: snapshot.rescheduleTaskId,
       isMoreOptions: true,
-      hideDragOption: true,
+      hideDragOption: false,
     });
   };
 
@@ -1604,21 +1788,26 @@ export function CalendarOverview({
                 {placementDraft.title || 'New task'}
               </span>
               <span className="text-[#52525B] dark:text-[#A1A1AA] hidden sm:inline">
-                · Drag on calendar to place {placementNoun}
+                {placementDraft.rescheduleEventId || placementDraft.rescheduleTaskId
+                  ? '· Drag on calendar to reschedule'
+                  : `· Drag on calendar to place ${placementNoun}`}
               </span>
               <span className="text-[#52525B] dark:text-[#A1A1AA] sm:hidden">
-                · Tap slot to place
+                {placementDraft.rescheduleEventId || placementDraft.rescheduleTaskId
+                  ? '· Tap slot to reschedule'
+                  : '· Tap slot to place'}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                data-testid="placement-type-time-btn"
                 onClick={() => {
                   const snapshot = placementDraft;
                   onCancelPlacement?.();
                   onOpenNewEvent({
                     title: snapshot.title,
-                    date: '',
+                    date: snapshot.dueDate && snapshot.dueDate >= todayKey ? snapshot.dueDate : todayKey,
                     startTime: '',
                     endTime: '',
                     category: snapshot.category,
@@ -1634,7 +1823,9 @@ export function CalendarOverview({
                     linkedTaskId: snapshot.linkedTaskId,
                     location: snapshot.location,
                     lockedContext: snapshot.lockedContext,
-                    hideDragOption: true,
+                    rescheduleEventId: snapshot.rescheduleEventId,
+                    rescheduleTaskId: snapshot.rescheduleTaskId,
+                    hideDragOption: false,
                   });
                 }}
                 className="h-6 px-2 text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#F4F4F5] rounded hover:bg-[#EAECEE] dark:hover:bg-[#232938] transition-colors cursor-pointer"
@@ -1980,6 +2171,74 @@ export function CalendarOverview({
                         );
                       })()}
 
+                    {eventDragPreview?.dateKey === key &&
+                      (() => {
+                        const { event: dragEv, startMin, endMin } = eventDragPreview;
+                        const evDisplay = resolveEventDisplay(dragEv, modules, calendarTasks);
+                        const isStudyTint = evDisplay.symbolKind === 'study';
+                        const dragPalette = isStudyTint
+                          ? STUDY_LIGHTER_PALETTE[dragEv.colorId ?? 'default'] ??
+                            STUDY_LIGHTER_PALETTE.default
+                          : CALM_EVENT_PALETTE[dragEv.colorId ?? 'default'] ??
+                            CALM_EVENT_PALETTE.default;
+                        const totalMin = GRID_END_MIN - GRID_START_MIN;
+                        const topPct = ((startMin - GRID_START_MIN) / totalMin) * 100;
+                        const heightPct = ((endMin - startMin) / totalMin) * 100;
+                        const durationMin = Math.max(SNAP_MINUTES, endMin - startMin);
+                        const approxHeight =
+                          (heightPct / 100) * (HOURS.length * hourHeightPx);
+                        const showSubtitle = approxHeight >= 34;
+                        const { titleClampClass, subtitleClampClass } =
+                          getCalendarBlockTextClamp(approxHeight, {
+                            isExpanded,
+                            isDayView,
+                          });
+                        return (
+                          <div
+                            data-testid="calendar-event-drag-preview"
+                            aria-hidden="true"
+                            style={{
+                              top: `${topPct}%`,
+                              height: `calc(${heightPct}% - 1px)`,
+                              minHeight: isDayView ? '24px' : '18px',
+                              left: '2px',
+                              right: '2px',
+                              borderLeftColor: dragPalette.swatch,
+                            }}
+                            className={`absolute z-30 pointer-events-none border border-l-[3px] shadow-lg ring-2 ring-[#3F5E78]/35 dark:ring-[#8FB4D4]/40 overflow-hidden flex flex-col justify-start gap-0.5 ${
+                              isDayView
+                                ? 'px-2.5 py-1 rounded-[6px]'
+                                : 'px-1.5 py-0.5 rounded-[5px]'
+                            } ${dragPalette.bg} ${dragPalette.border} ${dragPalette.text}`}
+                          >
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              {renderEventSymbol(
+                                evDisplay.symbolKind,
+                                dragPalette.swatch,
+                                isDayView ? 'md' : 'sm'
+                              )}
+                              <span
+                                className={`font-semibold leading-[1.2] min-w-0 ${titleClampClass} ${
+                                  isDayView ? 'text-[13px]' : 'text-[11.5px]'
+                                }`}
+                              >
+                                {evDisplay.displayTitle}
+                              </span>
+                            </div>
+                            {showSubtitle && (
+                              <span
+                                className={`font-mono tabular-nums opacity-90 leading-tight ${subtitleClampClass} ${
+                                  isDayView ? 'text-[11.5px]' : 'text-[10.5px]'
+                                }`}
+                              >
+                                {formatDragRangeLabel(startMin, endMin)} ·{' '}
+                                {formatDragDuration(durationMin)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                     {pinnedDraft?.dateKey === key &&
                       (() => {
                         const { startMin, endMin } = pinnedDraft;
@@ -2204,6 +2463,9 @@ export function CalendarOverview({
                         isSplitCol ? pos.colCount : 1
                       );
 
+                      const isEditableEv = isEditableCalendarEvent(ev) && Boolean(onRescheduleEvent);
+                      const isDraggingThisEv = eventDragPreview?.event.id === ev.id;
+
                       return (
                         <div
                           key={ev.id}
@@ -2216,10 +2478,14 @@ export function CalendarOverview({
                           }`}
                           onPointerDown={(e) => {
                             if (placementDraft) return;
-                            e.stopPropagation();
+                            if (isEditableEv) {
+                              startExistingEventDrag(e, ev, key, 'event-move');
+                            } else {
+                              e.stopPropagation();
+                            }
                           }}
                           onClick={() => {
-                            if (placementDraft) return;
+                            if (placementDraft || suppressEventClickRef.current) return;
                             clearHoverPreview();
                             setSelectedEvent(ev);
                           }}
@@ -2260,9 +2526,11 @@ export function CalendarOverview({
                               ? isCompleted
                                 ? 'pointer-events-none opacity-55'
                                 : 'pointer-events-none opacity-80'
+                              : isDraggingThisEv
+                              ? 'opacity-30 pointer-events-none'
                               : isCompleted
-                              ? 'opacity-60 cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]'
-                              : 'cursor-pointer hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]'
+                              ? `opacity-60 ${isEditableEv ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]`
+                              : `${isEditableEv ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} hover:z-20 hover:shadow-sm hover:brightness-[0.98] dark:hover:brightness-110 active:scale-[0.985]`
                           } ${
                             alignTop
                               ? isDayView
@@ -2271,6 +2539,15 @@ export function CalendarOverview({
                               : 'justify-center py-0.5 gap-[1px]'
                           } ${palette.bg} ${palette.border} ${palette.text}`}
                         >
+                          {isEditableEv && !placementDraft && (
+                            <div
+                              onPointerDown={(e) =>
+                                startExistingEventDrag(e, ev, key, 'event-resize-bottom')
+                              }
+                              aria-hidden="true"
+                              className="hidden sm:block absolute inset-x-0 bottom-0 h-2 cursor-ns-resize opacity-0 group-hover/ev:opacity-100"
+                            />
+                          )}
                           {isSplitCol ? (
                             <div
                               className={`font-semibold leading-[1.18] min-w-0 ${titleClampClass} ${
@@ -2512,48 +2789,204 @@ export function CalendarOverview({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]">
-            <div className="flex items-center gap-2">
-              {selectedEvent.hangoutLink && (
-                <a
-                  href={selectedEvent.hangoutLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90"
+          {eventRescheduleDraft ? (
+            <form
+              data-testid="event-reschedule-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!onRescheduleEvent) return;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(eventRescheduleDraft.date)) {
+                  setEventRescheduleDraft((prev) =>
+                    prev ? { ...prev, error: 'Pick a valid date.' } : prev
+                  );
+                  return;
+                }
+                if (!eventRescheduleDraft.isReminder) {
+                  if (!eventRescheduleDraft.startTime || !eventRescheduleDraft.endTime) {
+                    setEventRescheduleDraft((prev) =>
+                      prev ? { ...prev, error: 'Set a start and end time.' } : prev
+                    );
+                    return;
+                  }
+                  if (eventRescheduleDraft.endTime <= eventRescheduleDraft.startTime) {
+                    setEventRescheduleDraft((prev) =>
+                      prev ? { ...prev, error: 'End time must be after start time.' } : prev
+                    );
+                    return;
+                  }
+                }
+                const targetEv = selectedEvent;
+                const payload = eventRescheduleDraft;
+                setEventRescheduleDraft(null);
+                setSelectedEvent(null);
+                onRescheduleEvent(targetEv, {
+                  date: payload.date,
+                  startTime: payload.isReminder ? undefined : payload.startTime,
+                  endTime: payload.isReminder ? undefined : payload.endTime,
+                  isAllDay: false,
+                  isReminder: payload.isReminder,
+                });
+              }}
+              className="space-y-2.5 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]"
+            >
+              {onStartPlacement && (
+                <button
+                  type="button"
+                  data-testid="event-drag-reschedule-btn"
+                  onClick={() => {
+                    const ev = selectedEvent;
+                    setEventRescheduleDraft(null);
+                    setSelectedEvent(null);
+                    onStartPlacement(
+                      buildEventReschedulePlacementDraft(ev, modules, calendarTasks)
+                    );
+                  }}
+                  className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-[#3F5E78] dark:text-[#8FB4D4] bg-[#F3F6F9] dark:bg-[#161E29] border border-[#D4DCE4] dark:border-[#2E3A4C] rounded-lg hover:bg-[#E9EFF4] dark:hover:bg-[#1E2938] transition-colors cursor-pointer"
                 >
-                  <Video className="w-3.5 h-3.5" />
-                  <span>Join Meet</span>
-                </a>
+                  <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                  <span>Drag on calendar instead</span>
+                </button>
               )}
-              {selectedEvent.htmlLink && (
-                <a
-                  href={selectedEvent.htmlLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#3F3F46] dark:text-[#E4E4E7] border border-[#E4E4E7] dark:border-[#303647] rounded-md hover:bg-[#F7F7F6] dark:hover:bg-[#232836]"
+
+              <div className="space-y-2">
+                <input
+                  type="date"
+                  aria-label="Reschedule date"
+                  data-testid="event-reschedule-date"
+                  value={eventRescheduleDraft.date}
+                  onChange={(e) =>
+                    setEventRescheduleDraft((prev) =>
+                      prev ? { ...prev, date: e.target.value, error: null } : prev
+                    )
+                  }
+                  className="w-full h-9 sm:h-8 px-2.5 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#0E1117] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78]"
+                />
+
+                {!eventRescheduleDraft.isReminder && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="time"
+                      aria-label="Reschedule start time"
+                      data-testid="event-reschedule-start"
+                      value={eventRescheduleDraft.startTime}
+                      onChange={(e) =>
+                        setEventRescheduleDraft((prev) =>
+                          prev ? { ...prev, startTime: e.target.value, error: null } : prev
+                        )
+                      }
+                      className="w-full h-9 sm:h-8 px-2.5 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#0E1117] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78]"
+                    />
+                    <input
+                      type="time"
+                      aria-label="Reschedule end time"
+                      data-testid="event-reschedule-end"
+                      value={eventRescheduleDraft.endTime}
+                      onChange={(e) =>
+                        setEventRescheduleDraft((prev) =>
+                          prev ? { ...prev, endTime: e.target.value, error: null } : prev
+                        )
+                      }
+                      className="w-full h-9 sm:h-8 px-2.5 text-[16px] sm:text-xs font-mono tabular-nums rounded-md border border-[#E4E4E7] dark:border-[#303647] bg-[#FAFAFA] dark:bg-[#0E1117] text-[#18181B] dark:text-[#F4F4F5] focus:outline-none focus:border-[#3F5E78]"
+                    />
+                  </div>
+                )}
+
+                {eventRescheduleDraft.error && (
+                  <p role="alert" className="text-[11px] font-medium text-[#B91C1C] dark:text-[#FCA5A5]">
+                    {eventRescheduleDraft.error}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEventRescheduleDraft(null)}
+                  className="h-8 sm:h-7 px-2.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] rounded-md hover:bg-[#F4F4F5] dark:hover:bg-[#232836] cursor-pointer"
                 >
-                  <span>Google Calendar</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="event-reschedule-save-btn"
+                  className="h-8 sm:h-7 px-3 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90 cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0F0EE] dark:border-[#272C3A]">
+              <div className="flex items-center gap-2 flex-wrap">
+                {selectedEvent.hangoutLink && (
+                  <a
+                    href={selectedEvent.hangoutLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-white bg-[#18181B] dark:bg-[#3F5E78] rounded-md hover:opacity-90"
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    <span>Join Meet</span>
+                  </a>
+                )}
+                {selectedEvent.htmlLink && (
+                  <a
+                    href={selectedEvent.htmlLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#3F3F46] dark:text-[#E4E4E7] border border-[#E4E4E7] dark:border-[#303647] rounded-md hover:bg-[#F7F7F6] dark:hover:bg-[#232836]"
+                  >
+                    <span>Google Calendar</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {isEditableCalendarEvent(selectedEvent) && onRescheduleEvent && (
+                  <button
+                    type="button"
+                    data-testid="event-reschedule-btn"
+                    onClick={() => {
+                      const s = new Date(selectedEvent.start);
+                      const endDt = new Date(selectedEvent.end);
+                      const dateKey = toLocalDateKey(selectedEvent.start);
+                      const startMin = Number.isNaN(s.getTime())
+                        ? 9 * 60
+                        : s.getHours() * 60 + s.getMinutes();
+                      const endMin =
+                        Number.isNaN(endDt.getTime()) || endDt.getTime() <= s.getTime()
+                          ? Math.min(GRID_END_MIN - 1, startMin + 60)
+                          : endDt.getHours() * 60 + endDt.getMinutes();
+                      setEventRescheduleDraft({
+                        date: dateKey,
+                        startTime: minutesToHHMM(startMin),
+                        endTime: minutesToHHMM(endMin),
+                        isReminder: Boolean(selectedEvent.isReminder),
+                        error: null,
+                      });
+                    }}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#3F3F46] dark:text-[#E4E4E7] border border-[#E4E4E7] dark:border-[#303647] rounded-md hover:bg-[#F7F7F6] dark:hover:bg-[#232836] cursor-pointer"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    <span>Reschedule</span>
+                  </button>
+                )}
+              </div>
+
+              {isEditableCalendarEvent(selectedEvent) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ev = selectedEvent;
+                    setSelectedEvent(null);
+                    onRequestDeleteEvent(ev);
+                  }}
+                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#B91C1C] dark:text-[#F87171] border border-[#FECACA] dark:border-[#7F1D1D] rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
               )}
             </div>
-
-            {!selectedEvent.id.startsWith('submission-ev-') &&
-              !selectedEvent.isReadOnlyCalendar && (
-              <button
-                type="button"
-                onClick={() => {
-                  const ev = selectedEvent;
-                  setSelectedEvent(null);
-                  onRequestDeleteEvent(ev);
-                }}
-                className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium text-[#B91C1C] dark:text-[#F87171] border border-[#FECACA] dark:border-[#7F1D1D] rounded-md hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
-            )}
-          </div>
+          )}
         </div>
         );
       })()}

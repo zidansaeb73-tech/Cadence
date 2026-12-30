@@ -4339,6 +4339,9 @@ export interface UpcomingSchedulePlacementDraft {
   location: string;
   includeTask?: boolean;
   lockedContext: 'assignment' | 'exam_prep' | 'study_task' | 'daily_task' | 'general';
+  rescheduleEventId?: string;
+  rescheduleTaskId?: string;
+  defaultDurationMin?: number;
 }
 
 export function buildQuickBarSubjectPlacementDraft(
@@ -4588,3 +4591,205 @@ export function resolveClickedGridSlotRange({
   );
   return { startMin, endMin };
 }
+
+export interface CalendarEventScheduleUpdate {
+  date: string; // YYYY-MM-DD
+  startTime?: string; // HH:mm
+  endTime?: string; // HH:mm
+  isAllDay?: boolean;
+  isReminder?: boolean;
+}
+
+/**
+ * Updates a CalendarEventItem to an exact target date and optional start/end time.
+ * Preserves existing duration when timed times aren't explicitly overridden.
+ */
+export function rescheduleCalendarEventSchedule(
+  event: CalendarEventItem,
+  schedule: CalendarEventScheduleUpdate
+): CalendarEventItem {
+  const dateKey = schedule.date.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return event;
+
+  if (schedule.isAllDay) {
+    const startKey = toLocalDateKey(event.start);
+    const endKey = toLocalDateKey(event.end || event.start);
+    const spanDays =
+      event.isAllDay && startKey && endKey && endKey > startKey
+        ? Math.max(
+            1,
+            Math.round(
+              (parseLocalDateKey(endKey).getTime() -
+                parseLocalDateKey(startKey).getTime()) /
+                86_400_000
+            )
+          )
+        : 1;
+    return {
+      ...event,
+      isAllDay: true,
+      isReminder: false,
+      start: dateKey,
+      end: shiftDateKey(dateKey, spanDays),
+    };
+  }
+
+  if (schedule.isReminder) {
+    const reminderIso = new Date(`${dateKey}T09:00:00`).toISOString();
+    return {
+      ...event,
+      isAllDay: false,
+      isReminder: true,
+      start: reminderIso,
+      end: reminderIso,
+    };
+  }
+
+  const timePattern = /^(\d{1,2}):(\d{2})$/;
+  const startMatch = schedule.startTime ? timePattern.exec(schedule.startTime.trim()) : null;
+  const endMatch = schedule.endTime ? timePattern.exec(schedule.endTime.trim()) : null;
+
+  const [y, m, d] = dateKey.split('-').map(Number);
+
+  if (startMatch) {
+    const sh = Math.max(0, Math.min(23, Number(startMatch[1])));
+    const sm = Math.max(0, Math.min(59, Number(startMatch[2])));
+    const nextStart = new Date(y, (m || 1) - 1, d || 1, sh, sm, 0, 0);
+
+    let nextEnd: Date;
+    if (endMatch) {
+      const eh = Math.max(0, Math.min(23, Number(endMatch[1])));
+      const em = Math.max(0, Math.min(59, Number(endMatch[2])));
+      nextEnd = new Date(y, (m || 1) - 1, d || 1, eh, em, 0, 0);
+      if (nextEnd.getTime() <= nextStart.getTime()) {
+        nextEnd = new Date(nextStart.getTime() + 15 * 60 * 1000);
+      }
+    } else {
+      const origStartMs = new Date(event.start).getTime();
+      const origEndMs = new Date(event.end).getTime();
+      const durationMs =
+        !event.isAllDay &&
+        !event.isReminder &&
+        Number.isFinite(origStartMs) &&
+        Number.isFinite(origEndMs) &&
+        origEndMs > origStartMs
+          ? origEndMs - origStartMs
+          : 60 * 60 * 1000;
+      nextEnd = new Date(nextStart.getTime() + durationMs);
+    }
+
+    return {
+      ...event,
+      isAllDay: false,
+      isReminder: false,
+      start: nextStart.toISOString(),
+      end: nextEnd.toISOString(),
+    };
+  }
+
+  return shiftCalendarEventToDate(event, dateKey);
+}
+
+/**
+ * Builds a calendar placement draft to reschedule an existing To-Do task by dragging
+ * or tapping on the calendar (or typing a time manually via Type time).
+ */
+export function buildTaskReschedulePlacementDraft(
+  task: TodoTaskItem,
+  events: CalendarEventItem[],
+  modules: AcademicModule[]
+): UpcomingSchedulePlacementDraft {
+  const paired = findPairedEventsForTask(task, events);
+  const primaryPaired =
+    paired.find((ev) => !ev.isReadOnlyCalendar && !ev.id.startsWith('submission-ev-')) ??
+    paired[0];
+
+  let defaultDurationMin = 60;
+  if (primaryPaired && !primaryPaired.isAllDay && !primaryPaired.isReminder) {
+    const ms = new Date(primaryPaired.end).getTime() - new Date(primaryPaired.start).getTime();
+    if (Number.isFinite(ms) && ms >= 15 * 60 * 1000 && ms <= 8 * 60 * 60 * 1000) {
+      defaultDurationMin = Math.round(ms / 60000);
+    }
+  }
+
+  const base = buildQuickBarSubjectPlacementDraft(task.title, modules, {
+    category: task.category,
+    workType:
+      task.category === 'study_uni'
+        ? task.workType === 'assignment'
+          ? 'assignment'
+          : 'study'
+        : undefined,
+    subjectId: task.subjectId,
+    linkedTaskId: task.id,
+    description: primaryPaired?.description ?? task.notes ?? '',
+    notes: task.notes ?? '',
+    dueDate: task.due ? toLocalDateKey(task.due) : '',
+    location: primaryPaired?.location ?? '',
+    includeTask: false,
+    lockedContext: task.category === 'daily_life' ? 'daily_task' : 'study_task',
+  });
+
+  return {
+    ...base,
+    includeTask: false,
+    rescheduleTaskId: task.id,
+    rescheduleEventId: primaryPaired?.id,
+    defaultDurationMin,
+  };
+}
+
+/**
+ * Builds a calendar placement draft to move an existing calendar event by dragging
+ * or tapping onto another slot on the calendar.
+ */
+export function buildEventReschedulePlacementDraft(
+  event: CalendarEventItem,
+  modules: AcademicModule[],
+  tasks: TodoTaskItem[] = []
+): UpcomingSchedulePlacementDraft {
+  const pairedTasks = findPairedTasksForCalendarEvent(event, tasks);
+  const primaryTask = pairedTasks[0];
+  const isStudy = Boolean(
+    event.workType === 'study' ||
+      event.workType === 'assignment' ||
+      primaryTask?.category === 'study_uni'
+  );
+  const category: ChecklistCategory = isStudy ? 'study_uni' : 'daily_life';
+  const workType: 'study' | 'assignment' | undefined = isStudy
+    ? event.workType === 'assignment' || primaryTask?.workType === 'assignment'
+      ? 'assignment'
+      : 'study'
+    : undefined;
+
+  let defaultDurationMin = 60;
+  if (!event.isAllDay && !event.isReminder) {
+    const ms = new Date(event.end).getTime() - new Date(event.start).getTime();
+    if (Number.isFinite(ms) && ms >= 15 * 60 * 1000 && ms <= 8 * 60 * 60 * 1000) {
+      defaultDurationMin = Math.round(ms / 60000);
+    }
+  }
+
+  const base = buildQuickBarSubjectPlacementDraft(event.title, modules, {
+    category,
+    workType,
+    subjectId: primaryTask?.subjectId,
+    linkedTaskId: primaryTask?.id ?? event.linkedTaskId,
+    description: event.description ?? '',
+    notes: primaryTask?.notes ?? '',
+    dueDate: toLocalDateKey(event.start),
+    location: event.location ?? '',
+    includeTask: false,
+    lockedContext: category === 'daily_life' ? 'daily_task' : 'study_task',
+  });
+
+  return {
+    ...base,
+    colorId: event.colorId || base.colorId,
+    includeTask: false,
+    rescheduleEventId: event.id,
+    rescheduleTaskId: primaryTask?.id ?? event.linkedTaskId,
+    defaultDurationMin,
+  };
+}
+

@@ -19,6 +19,7 @@ import {
   inferEventContext,
   matchSubjectInModules,
   resolveStudyBlockColorId,
+  toLocalDateKey,
   type UpcomingSchedulePlacementDraft,
 } from '../utils/schedule';
 
@@ -295,7 +296,27 @@ export function ConfirmActionModal({
           : undefined,
       });
     } else {
-      const targetDate = cal.date || new Date().toISOString().slice(0, 10);
+      const now = new Date();
+      const todayKey = toLocalDateKey(now);
+      const targetDate = cal.date || todayKey;
+      let defaultStart = cal.startTime;
+      let defaultEnd = cal.endTime;
+      if (!defaultStart || !defaultEnd) {
+        if (targetDate === todayKey) {
+          const nowMin = now.getHours() * 60 + now.getMinutes();
+          const startMin = Math.min(Math.max(6 * 60, nowMin + 1), 24 * 60 - 15);
+          const endMin = Math.min(24 * 60, startMin + 60);
+          const fmt = (t: number) => {
+            const clamped = Math.max(0, Math.min(1439, t));
+            return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+          };
+          defaultStart = fmt(startMin);
+          defaultEnd = fmt(endMin);
+        } else {
+          defaultStart = '09:00';
+          defaultEnd = '10:00';
+        }
+      }
       setDraft({
         ...draft,
         includeCalendar: true,
@@ -304,8 +325,8 @@ export function ConfirmActionModal({
           ...cal,
           date: targetDate,
           isReminder: false,
-          startTime: cal.startTime || '09:00',
-          endTime: cal.endTime || '10:00',
+          startTime: defaultStart,
+          endTime: defaultEnd,
         },
         taskDraft: task
           ? {
@@ -408,7 +429,11 @@ export function ConfirmActionModal({
         ? 'daily_task'
         : 'general',
     });
-    onPlaceOnCalendar(placement);
+    onPlaceOnCalendar({
+      ...placement,
+      rescheduleEventId: draft.rescheduleEventId,
+      rescheduleTaskId: draft.rescheduleTaskId,
+    });
   };
 
   const handleDateChange = (nextDate: string) => {
@@ -418,20 +443,6 @@ export function ConfirmActionModal({
       ...draft,
       calendarDraft: { ...cal, date: nextDate },
       taskDraft: task ? { ...task, dueDate: nextDate } : undefined,
-    });
-  };
-
-  const handleToggleDailyTime = (wantTime: boolean) => {
-    if (!cal) return;
-    setValidationError(null);
-    setDraft({
-      ...draft,
-      calendarDraft: {
-        ...cal,
-        isReminder: !wantTime,
-        startTime: wantTime && !cal.startTime ? '09:00' : cal.startTime,
-        endTime: wantTime && !cal.endTime ? '10:00' : cal.endTime,
-      },
     });
   };
 
@@ -872,10 +883,7 @@ export function ConfirmActionModal({
 
               {showTimeFields && (
                 <div className="cadence-panel-in space-y-2.5 pt-1" data-testid="time-block-fields">
-                  {onPlaceOnCalendar &&
-                    !draft.hideDragOption &&
-                    !isMoreOptions &&
-                    !hasExplicitSlot && (
+                  {onPlaceOnCalendar && !cal.isAllDay && (
                     <button
                       type="button"
                       data-testid="modal-drag-on-calendar-btn"

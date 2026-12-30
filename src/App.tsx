@@ -31,7 +31,7 @@ import {
   fetchGoogleTasks,
   GoogleApiAuthError,
   toggleGoogleTask,
-  updateGoogleCalendarEventDate,
+  updateGoogleCalendarEventSchedule,
   updateGoogleTaskDue,
 } from './services/googleWorkspace';
 import type {
@@ -54,6 +54,7 @@ import {
   buildAutonomousPlan,
   buildHabitDateToggleWithAutoSync,
   buildHabitWeekdayToggleUpdate,
+  buildTaskReschedulePlacementDraft,
   buildUpcomingAssignmentScheduleDraft,
   buildUpcomingExamScheduleDraft,
   computeWeeklyProgress,
@@ -71,14 +72,15 @@ import {
   matchSubjectInModules,
   mergeCalendarAndStoredExams,
   removeTaskIdsFromHistory,
+  rescheduleCalendarEventSchedule,
   resolveDraftClassification,
   resolveStudyBlockColorId,
-  shiftCalendarEventToDate,
   sortAssignmentsByDue,
   sortExamsByDate,
   syncCompletedAssignmentsToHistory,
   syncCompletedTasksToHistory,
   toLocalDateKey,
+  type CalendarEventScheduleUpdate,
   type UpcomingSchedulePlacementDraft,
 } from './utils/schedule';
 import { applyThemeToDocument, resolveInitialTheme } from './utils/theme';
@@ -1916,6 +1918,8 @@ export default function App() {
       lockedContext: prefill?.lockedContext ?? 'general',
       isMoreOptions: Boolean(prefill?.isMoreOptions),
       hideDragOption: Boolean(prefill?.hideDragOption),
+      rescheduleEventId: prefill?.rescheduleEventId,
+      rescheduleTaskId: prefill?.rescheduleTaskId,
       allowNoTiming: false,
       includeCalendar,
       includeTask,
@@ -2177,35 +2181,33 @@ export default function App() {
     });
   };
 
-  const handleRescheduleTask = useCallback(
-    (task: TodoTaskItem, newDateKey: string) => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(newDateKey)) return;
+  const handleRescheduleCalendarEvent = useCallback(
+    (event: CalendarEventItem, schedule: CalendarEventScheduleUpdate) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(schedule.date)) return;
       const nowIso = new Date().toISOString();
-      const pairedEvents = findPairedEventsForTask(task, events);
-      const pairedEventIds = new Set(pairedEvents.map((ev) => ev.id));
+      const updatedEvent = rescheduleCalendarEventSchedule(event, schedule);
+      const pairedTasks = findPairedTasksForCalendarEvent(event, tasks);
+      const pairedTaskIds = new Set(pairedTasks.map((t) => t.id));
 
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === task.id ? { ...t, due: newDateKey, updatedAt: nowIso } : t
-        )
+      setEvents((prev) =>
+        prev.map((ev) => (ev.id === event.id ? updatedEvent : ev))
       );
-      if (pairedEventIds.size > 0) {
-        setEvents((prev) =>
-          prev.map((ev) =>
-            pairedEventIds.has(ev.id)
-              ? shiftCalendarEventToDate(ev, newDateKey)
-              : ev
+      if (pairedTaskIds.size > 0) {
+        setTasks((prev) =>
+          prev.map((t) =>
+            pairedTaskIds.has(t.id)
+              ? { ...t, due: schedule.date, updatedAt: nowIso }
+              : t
           )
         );
       }
 
-      const shouldSyncTask =
-        Boolean(user) && task.source === 'google' && Boolean(task.taskListId);
-      const remotePairedEvents = user
-        ? pairedEvents.filter((ev) => ev.source === 'google')
+      const shouldSyncEvent = Boolean(user) && event.source === 'google';
+      const remotePairedTasks = user
+        ? pairedTasks.filter((t) => t.source === 'google' && Boolean(t.taskListId))
         : [];
 
-      if (shouldSyncTask || remotePairedEvents.length > 0) {
+      if (shouldSyncEvent || remotePairedTasks.length > 0) {
         inFlightMutationCountRef.current += 1;
         lastSyncAtRef.current = Date.now();
         void (async () => {
@@ -2213,11 +2215,13 @@ export default function App() {
             const token = await resolveWorkspaceToken();
             if (!token) throw new GoogleApiAuthError();
             await Promise.all([
-              shouldSyncTask && task.taskListId
-                ? updateGoogleTaskDue(token, task.taskListId, task.id, newDateKey)
+              shouldSyncEvent
+                ? updateGoogleCalendarEventSchedule(token, event, schedule)
                 : Promise.resolve(),
-              ...remotePairedEvents.map((ev) =>
-                updateGoogleCalendarEventDate(token, ev, newDateKey)
+              ...remotePairedTasks.map((t) =>
+                t.taskListId
+                  ? updateGoogleTaskDue(token, t.taskListId, t.id, schedule.date)
+                  : Promise.resolve()
               ),
             ]);
             lastSyncAtRef.current = Date.now();
@@ -2225,6 +2229,15 @@ export default function App() {
             if (err instanceof GoogleApiAuthError) {
               clearCachedAccessToken();
               setNeedsAuth(true);
+            }
+            setEvents((prev) =>
+              prev.map((ev) => (ev.id === event.id ? event : ev))
+            );
+            if (pairedTaskIds.size > 0) {
+              const origMap = new Map(pairedTasks.map((t) => [t.id, t]));
+              setTasks((prev) =>
+                prev.map((t) => origMap.get(t.id) ?? t)
+              );
             }
             setWorkspaceError(
               err instanceof Error
@@ -2240,7 +2253,7 @@ export default function App() {
         })();
       }
     },
-    [events, resolveWorkspaceToken, user]
+    [resolveWorkspaceToken, tasks, user]
   );
 
   const overdueReviewTasks = useMemo(
@@ -2349,6 +2362,15 @@ export default function App() {
     activateUpcomingPlacement(buildUpcomingExamScheduleDraft(exam, modules));
   };
 
+  const handleStartRescheduleTask = useCallback(
+    (task: TodoTaskItem) => {
+      activateUpcomingPlacement(
+        buildTaskReschedulePlacementDraft(task, events, modules)
+      );
+    },
+    [activateUpcomingPlacement, events, modules]
+  );
+
   const handleExecuteConfirmation = (confirmed: PendingConfirmation) => {
     // 0ms Instant UI update: close modal & apply optimistic changes immediately
     setPendingConfirmation(null);
@@ -2364,12 +2386,57 @@ export default function App() {
       (confirmed.type === 'create_combined' && Boolean(confirmed.includeTask));
 
     if (shouldCreateCalendar || shouldCreateTask) {
-      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const taskDraft =
-        shouldCreateTask && confirmed.taskDraft ? confirmed.taskDraft : null;
       const calDraft =
         shouldCreateCalendar && confirmed.calendarDraft
           ? confirmed.calendarDraft
+          : null;
+
+      // Rescheduling an existing event moves it in place (no duplicate event or task)
+      if (confirmed.rescheduleEventId && calDraft) {
+        const existingEvent = events.find(
+          (ev) => ev.id === confirmed.rescheduleEventId
+        );
+        if (existingEvent) {
+          handleRescheduleCalendarEvent(existingEvent, {
+            date: calDraft.date,
+            startTime: calDraft.isReminder || calDraft.isAllDay ? undefined : calDraft.startTime,
+            endTime: calDraft.isReminder || calDraft.isAllDay ? undefined : calDraft.endTime,
+            isAllDay: calDraft.isAllDay,
+            isReminder: Boolean(calDraft.isReminder),
+          });
+          if (confirmed.rescheduleTaskId) {
+            const targetTask = tasks.find((t) => t.id === confirmed.rescheduleTaskId);
+            const alreadyPaired = findPairedTasksForCalendarEvent(existingEvent, tasks).some(
+              (t) => t.id === confirmed.rescheduleTaskId
+            );
+            if (targetTask && !alreadyPaired && calDraft.date) {
+              const nowIso = new Date().toISOString();
+              setTasks((prev) =>
+                prev.map((t) =>
+                  t.id === targetTask.id
+                    ? { ...t, due: calDraft.date, updatedAt: nowIso }
+                    : t
+                )
+              );
+              if (user && targetTask.source === 'google' && targetTask.taskListId) {
+                void resolveWorkspaceToken()
+                  .then((token) =>
+                    token && targetTask.taskListId
+                      ? updateGoogleTaskDue(token, targetTask.taskListId, targetTask.id, calDraft.date)
+                      : undefined
+                  )
+                  .catch(() => undefined);
+              }
+            }
+          }
+          return;
+        }
+      }
+
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const taskDraft =
+        !confirmed.rescheduleTaskId && shouldCreateTask && confirmed.taskDraft
+          ? confirmed.taskDraft
           : null;
 
       const hasAccount = Boolean(user);
@@ -2419,7 +2486,8 @@ export default function App() {
           ? calDraft.date
           : new Date(`${calDraft.date}T${calDraft.endTime}:00`).toISOString();
 
-        const optimisticLinkedTaskId = optTaskId ?? calDraft.linkedTaskId;
+        const optimisticLinkedTaskId =
+          optTaskId ?? confirmed.rescheduleTaskId ?? calDraft.linkedTaskId;
         const optimisticEvent: CalendarEventItem = {
           id: optCalId,
           calendarId: 'primary',
@@ -2441,17 +2509,23 @@ export default function App() {
           source: hasAccount ? 'google' : 'preview',
         };
         setEvents((prev) => [...prev, optimisticEvent]);
-        if (!optTaskId && calDraft.linkedTaskId) {
-          const linkedId = calDraft.linkedTaskId;
+        const existingLinkedTaskId = confirmed.rescheduleTaskId ?? calDraft.linkedTaskId;
+        if (!optTaskId && existingLinkedTaskId) {
+          const linkedId = existingLinkedTaskId;
           const nextDue = calDraft.date || undefined;
           const existingLinked = tasks.find((t) => t.id === linkedId);
+          const forceUpdateDue = Boolean(confirmed.rescheduleTaskId && nextDue);
+          const shouldSetDue =
+            forceUpdateDue ||
+            Boolean(nextDue && !(existingLinked?.due && existingLinked.due.trim().length > 0));
           setTasks((prev) =>
             prev.map((t) =>
               t.id === linkedId
                 ? {
                     ...t,
                     calendarEventId: optCalId,
-                    due: t.due && t.due.trim().length > 0 ? t.due : nextDue,
+                    due: shouldSetDue ? nextDue : t.due,
+                    updatedAt: shouldSetDue ? new Date().toISOString() : t.updatedAt,
                   }
                 : t
             )
@@ -2459,10 +2533,10 @@ export default function App() {
           if (
             hasAccount &&
             nextDue &&
+            shouldSetDue &&
             existingLinked &&
             existingLinked.source === 'google' &&
-            existingLinked.taskListId &&
-            !(existingLinked.due && existingLinked.due.trim().length > 0)
+            existingLinked.taskListId
           ) {
             void resolveWorkspaceToken()
               .then((token) => {
@@ -2574,7 +2648,8 @@ export default function App() {
               if (!token) throw new GoogleApiAuthError();
 
               const resolvedTask = await taskPromise.catch(() => null);
-              const linkedTaskId = resolvedTask?.id ?? calDraft.linkedTaskId;
+              const linkedTaskId =
+                resolvedTask?.id ?? confirmed.rescheduleTaskId ?? calDraft.linkedTaskId;
 
               const created = await createGoogleCalendarEvent(token, {
                 ...calDraft,
@@ -2811,9 +2886,11 @@ export default function App() {
       description: '',
       confirmLabel: 'Save',
       lockedContext: draft.lockedContext ?? 'general',
+      rescheduleEventId: draft.rescheduleEventId,
+      rescheduleTaskId: draft.rescheduleTaskId,
       allowNoTiming: false,
       includeCalendar: shouldIncludeCal,
-      includeTask,
+      includeTask: draft.rescheduleTaskId ? false : includeTask,
       calendarDraft: {
         title: cleanTitle,
         date: draft.date,
@@ -2909,11 +2986,13 @@ export default function App() {
                   isConnected={Boolean(effectiveUser)}
                   externalDraftPreview={externalDraftPreview}
                   placementDraft={pendingCalendarPlacement}
+                  onStartPlacement={activateUpcomingPlacement}
                   onCancelPlacement={() => setPendingCalendarPlacement(null)}
                   onRefresh={handleRefreshCalendar}
                   onRangeChange={handleCalendarRangeChange}
                   onOpenNewEvent={handleOpenManualNewEvent}
                   onQuickSaveEvent={handleQuickSaveCalendarBlock}
+                  onRescheduleEvent={handleRescheduleCalendarEvent}
                   onRequestDeleteEvent={handleRequestDeleteEvent}
                 />
               </div>
@@ -2933,7 +3012,7 @@ export default function App() {
                     onAddTask={handleOpenAddTask}
                     onToggleTask={handleToggleChecklistTask}
                     onDeleteTask={handleDeleteChecklistTask}
-                    onRescheduleTask={handleRescheduleTask}
+                    onStartRescheduleTask={handleStartRescheduleTask}
                     onOpenHistory={() => setIsHistoryOpen(true)}
                     onOpenCanvasImport={() => setActiveSection('canvas')}
                   />
@@ -3134,10 +3213,8 @@ export default function App() {
           <MissedTasksModal
             isOpen={isMissedModalOpen}
             tasks={overdueReviewTasks}
-            todayKey={todayKey}
-            onRescheduleTask={handleRescheduleTask}
             onDeleteTask={deleteTaskImmediately}
-            onKeepInTodo={dismissMissedReview}
+            onDismiss={dismissMissedReview}
           />
         </Suspense>
       )}

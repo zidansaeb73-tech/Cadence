@@ -172,4 +172,6 @@ export interface PendingConfirmation {
   };
   targetEvent?: CalendarEventItem;
   targetTask?: TodoTaskItem;
+  rescheduleEventId?: string;
+  rescheduleTaskId?: string;
 }

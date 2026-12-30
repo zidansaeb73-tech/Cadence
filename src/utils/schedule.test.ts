@@ -4325,6 +4325,151 @@ test('resolveClickedGridSlotRange starts right after the red bar when clicking t
   );
 });
 
+test('rescheduleCalendarEventSchedule updates exact date/time, reminder, and all-day events safely', async () => {
+  const { rescheduleCalendarEventSchedule } = await import('./schedule');
+  const timedEv = {
+    id: 'ev-timed-1',
+    calendarId: 'primary',
+    title: 'Dentist',
+    start: new Date(2026, 11, 28, 9, 0, 0).toISOString(),
+    end: new Date(2026, 11, 28, 10, 30, 0).toISOString(),
+    isAllDay: false,
+    isReminder: false,
+    source: 'preview' as const,
+  };
 
+  // Timed -> timed explicit range
+  const moved = rescheduleCalendarEventSchedule(timedEv, {
+    date: '2026-12-30',
+    startTime: '14:15',
+    endTime: '15:45',
+    isAllDay: false,
+    isReminder: false,
+  });
+  const ms = new Date(moved.start);
+  const me = new Date(moved.end);
+  assert.equal(ms.getFullYear(), 2026);
+  assert.equal(ms.getMonth(), 11);
+  assert.equal(ms.getDate(), 30);
+  assert.equal(ms.getHours(), 14);
+  assert.equal(ms.getMinutes(), 15);
+  assert.equal(me.getHours(), 15);
+  assert.equal(me.getMinutes(), 45);
+  assert.equal(moved.isReminder, false);
+  assert.equal(moved.isAllDay, false);
 
+  // Timed -> timed without endTime preserves original 90-minute duration
+  const preserved = rescheduleCalendarEventSchedule(timedEv, {
+    date: '2026-12-31',
+    startTime: '16:00',
+  });
+  assert.equal(
+    new Date(preserved.end).getTime() - new Date(preserved.start).getTime(),
+    90 * 60 * 1000
+  );
 
+  // end <= start safely clamps to +15 minutes
+  const clamped = rescheduleCalendarEventSchedule(timedEv, {
+    date: '2026-12-31',
+    startTime: '16:00',
+    endTime: '15:00',
+  });
+  assert.equal(
+    new Date(clamped.end).getTime() - new Date(clamped.start).getTime(),
+    15 * 60 * 1000
+  );
+
+  // Timed -> reminder
+  const asReminder = rescheduleCalendarEventSchedule(timedEv, {
+    date: '2027-01-02',
+    isReminder: true,
+  });
+  assert.equal(asReminder.isReminder, true);
+  assert.equal(asReminder.isAllDay, false);
+  assert.equal(asReminder.start, asReminder.end);
+
+  // Reminder -> timed
+  const backToTimed = rescheduleCalendarEventSchedule(asReminder, {
+    date: '2027-01-03',
+    startTime: '11:00',
+    endTime: '12:00',
+    isReminder: false,
+  });
+  assert.equal(backToTimed.isReminder, false);
+  assert.equal(new Date(backToTimed.start).getHours(), 11);
+  assert.equal(new Date(backToTimed.end).getHours(), 12);
+
+  // All-day preserves multi-day span
+  const allDay = {
+    id: 'ev-all-2',
+    calendarId: 'primary',
+    title: 'Trip',
+    start: '2026-12-27',
+    end: '2026-12-29',
+    isAllDay: true,
+    source: 'google' as const,
+  };
+  const movedAllDay = rescheduleCalendarEventSchedule(allDay, {
+    date: '2027-01-05',
+    isAllDay: true,
+  });
+  assert.equal(movedAllDay.start, '2027-01-05');
+  assert.equal(movedAllDay.end, '2027-01-07');
+});
+
+test('buildTaskReschedulePlacementDraft and buildEventReschedulePlacementDraft wire IDs and durations without duplicating tasks', async () => {
+  const { buildTaskReschedulePlacementDraft, buildEventReschedulePlacementDraft } =
+    await import('./schedule');
+  const pairedEv = {
+    id: 'ev-study-pair',
+    calendarId: 'primary',
+    title: 'Study linear algebra',
+    start: new Date(2026, 11, 28, 10, 0, 0).toISOString(),
+    end: new Date(2026, 11, 28, 11, 30, 0).toISOString(),
+    isAllDay: false,
+    isReminder: false,
+    workType: 'study' as const,
+    linkedTaskId: 'task-study-1',
+    source: 'preview' as const,
+  };
+  const studyTask = {
+    id: 'task-study-1',
+    title: 'Study linear algebra',
+    completed: false,
+    category: 'study_uni' as const,
+    workType: 'study' as const,
+    due: '2026-12-28',
+    calendarEventId: 'ev-study-pair',
+    source: 'preview' as const,
+    updatedAt: '2026-12-28T09:00:00.000Z',
+  };
+  const dailyTask = {
+    id: 'task-daily-1',
+    title: 'Buy pillow',
+    completed: false,
+    category: 'daily_life' as const,
+    due: '2026-12-28',
+    source: 'preview' as const,
+    updatedAt: '2026-12-28T09:00:00.000Z',
+  };
+
+  const studyDraft = buildTaskReschedulePlacementDraft(studyTask, [pairedEv], []);
+  assert.equal(studyDraft.rescheduleTaskId, 'task-study-1');
+  assert.equal(studyDraft.rescheduleEventId, 'ev-study-pair');
+  assert.equal(studyDraft.defaultDurationMin, 90);
+  assert.equal(studyDraft.includeTask, false);
+  assert.equal(studyDraft.lockedContext, 'study_task');
+
+  const dailyDraft = buildTaskReschedulePlacementDraft(dailyTask, [pairedEv], []);
+  assert.equal(dailyDraft.rescheduleTaskId, 'task-daily-1');
+  assert.equal(dailyDraft.rescheduleEventId, undefined);
+  assert.equal(dailyDraft.defaultDurationMin, 60);
+  assert.equal(dailyDraft.includeTask, false);
+  assert.equal(dailyDraft.lockedContext, 'daily_task');
+
+  const eventDraft = buildEventReschedulePlacementDraft(pairedEv, [], [studyTask]);
+  assert.equal(eventDraft.rescheduleEventId, 'ev-study-pair');
+  assert.equal(eventDraft.rescheduleTaskId, 'task-study-1');
+  assert.equal(eventDraft.defaultDurationMin, 90);
+  assert.equal(eventDraft.includeTask, false);
+});

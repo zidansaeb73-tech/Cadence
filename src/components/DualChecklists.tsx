@@ -5,7 +5,6 @@ import {
   History,
   Plus,
   Trash2,
-  X,
 } from 'lucide-react';
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type {
@@ -24,7 +23,6 @@ import {
   isTaskVisibleInActiveList,
   matchSubjectInModules,
   resolveSubjectClusterTitle,
-  shiftDateKey,
   stripAcademicTitlePrefix,
 } from '../utils/schedule';
 
@@ -39,71 +37,12 @@ interface DualChecklistsProps {
   onAddTask: () => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
-  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
+  onStartRescheduleTask?: (task: TodoTaskItem) => void;
   onOpenHistory: () => void;
   onOpenCanvasImport?: () => void;
 }
 
 type StudyViewMode = 'tasks' | 'modules';
-
-function InlineRescheduleStrip({
-  task,
-  todayKey,
-  onSelectDate,
-  onClose,
-}: {
-  task: TodoTaskItem;
-  todayKey: string;
-  onSelectDate: (dateKey: string) => void;
-  onClose: () => void;
-}) {
-  const tomorrowKey = shiftDateKey(todayKey, 1);
-  return (
-    <div
-      data-testid={`reschedule-popover-${task.id}`}
-      className="mt-1.5 ml-6 flex items-center gap-1.5 flex-wrap"
-    >
-      <button
-        type="button"
-        onClick={() => onSelectDate(todayKey)}
-        data-testid={`reschedule-today-${task.id}`}
-        className="h-6 px-2 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-[#FAFAFA] dark:bg-[#191D26] text-[11px] font-medium text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EFEFED] dark:hover:bg-[#232836] transition-colors cursor-pointer"
-      >
-        Today
-      </button>
-      <button
-        type="button"
-        onClick={() => onSelectDate(tomorrowKey)}
-        data-testid={`reschedule-tomorrow-${task.id}`}
-        className="h-6 px-2 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-[#FAFAFA] dark:bg-[#191D26] text-[11px] font-medium text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EFEFED] dark:hover:bg-[#232836] transition-colors cursor-pointer"
-      >
-        Tomorrow
-      </button>
-      <input
-        type="date"
-        aria-label={`Reschedule "${task.title}" to date`}
-        data-testid={`reschedule-date-${task.id}`}
-        value=""
-        min={todayKey}
-        onChange={(e) => {
-          const val = e.target.value;
-          if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
-            onSelectDate(val);
-          }
-        }}
-        className="h-6 rounded border border-[#E4E4E7] dark:border-[#2A2F3D] bg-white dark:bg-[#0E1117] px-1.5 text-[11px] text-[#52525B] dark:text-[#CBD5E1] focus:outline-none focus:border-[#3F5E78] cursor-pointer"
-      />
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label="Cancel reschedule"
-        className="h-6 w-6 inline-flex items-center justify-center rounded text-[#71717A] hover:text-[#18181B] dark:hover:text-[#F4F4F5] hover:bg-[#F4F4F3] dark:hover:bg-[#1E222D] cursor-pointer"
-      >
-        <X className="w-3 h-3" />
-      </button>
-    </div>
-  );
-}
 
 function ModuleStudyTaskRow({
   task,
@@ -113,9 +52,7 @@ function ModuleStudyTaskRow({
   showActions = true,
   todayKey,
   overdueOverride,
-  isRescheduling = false,
-  onToggleReschedule,
-  onRescheduleTask,
+  onStartRescheduleTask,
   onToggleTask,
   onDeleteTask,
 }: {
@@ -126,9 +63,7 @@ function ModuleStudyTaskRow({
   showActions?: boolean;
   todayKey?: string;
   overdueOverride?: boolean;
-  isRescheduling?: boolean;
-  onToggleReschedule?: () => void;
-  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
+  onStartRescheduleTask?: (task: TodoTaskItem) => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
 }) {
@@ -205,12 +140,12 @@ function ModuleStudyTaskRow({
               {overdue ? `Overdue · ${dueLabel}` : dueLabel}
             </span>
           )}
-          {showActions && overdue && onRescheduleTask && onToggleReschedule && (
+          {showActions && overdue && onStartRescheduleTask && (
             <button
               type="button"
-              onClick={onToggleReschedule}
-              aria-label={`Reschedule "${displayTitle}"`}
-              title="Reschedule"
+              onClick={() => onStartRescheduleTask(task)}
+              aria-label={`Reschedule "${displayTitle}" on calendar`}
+              title="Reschedule on calendar"
               className="h-6 w-6 inline-flex items-center justify-center rounded-md text-[#A94942] dark:text-[#E07A73] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-colors cursor-pointer"
             >
               <CalendarClock className="w-3 h-3" />
@@ -228,18 +163,6 @@ function ModuleStudyTaskRow({
           )}
         </div>
       </div>
-
-      {isRescheduling && todayKey && onRescheduleTask && onToggleReschedule && (
-        <InlineRescheduleStrip
-          task={task}
-          todayKey={todayKey}
-          onSelectDate={(dateKey) => {
-            onRescheduleTask(task, dateKey);
-            onToggleReschedule();
-          }}
-          onClose={onToggleReschedule}
-        />
-      )}
     </li>
   );
 }
@@ -250,9 +173,7 @@ function ModulesSummary({
   studyTasks,
   todayKey,
   overdueTaskIds,
-  reschedulingTaskId,
-  onSetReschedulingTaskId,
-  onRescheduleTask,
+  onStartRescheduleTask,
   onToggleTask,
   onDeleteTask,
   onOpenCanvasImport,
@@ -262,9 +183,7 @@ function ModulesSummary({
   studyTasks: TodoTaskItem[];
   todayKey?: string;
   overdueTaskIds?: ReadonlySet<string>;
-  reschedulingTaskId: string | null;
-  onSetReschedulingTaskId: (id: string | null) => void;
-  onRescheduleTask?: (task: TodoTaskItem, newDateKey: string) => void;
+  onStartRescheduleTask?: (task: TodoTaskItem) => void;
   onToggleTask: (task: TodoTaskItem) => void;
   onDeleteTask: (task: TodoTaskItem) => void;
   onOpenCanvasImport?: () => void;
@@ -454,28 +373,22 @@ function ModulesSummary({
                                       { stripSubject: true }
                                     );
                                     return (
-                                      <ModuleStudyTaskRow
-                                        key={task.id}
-                                        task={task}
-                                        studyHex={rowHex}
-                                        displayTitle={displayTitle}
-                                        iconWorkType={iconWorkType}
-                                        todayKey={todayKey}
-                                        overdueOverride={
-                                          overdueTaskIds
-                                            ? overdueTaskIds.has(task.id)
-                                            : undefined
-                                        }
-                                        isRescheduling={reschedulingTaskId === task.id}
-                                        onToggleReschedule={() =>
-                                          onSetReschedulingTaskId(
-                                            reschedulingTaskId === task.id ? null : task.id
-                                          )
-                                        }
-                                        onRescheduleTask={onRescheduleTask}
-                                        onToggleTask={onToggleTask}
-                                        onDeleteTask={onDeleteTask}
-                                      />
+                                        <ModuleStudyTaskRow
+                                          key={task.id}
+                                          task={task}
+                                          studyHex={rowHex}
+                                          displayTitle={displayTitle}
+                                          iconWorkType={iconWorkType}
+                                          todayKey={todayKey}
+                                          overdueOverride={
+                                            overdueTaskIds
+                                              ? overdueTaskIds.has(task.id)
+                                              : undefined
+                                          }
+                                          onStartRescheduleTask={onStartRescheduleTask}
+                                          onToggleTask={onToggleTask}
+                                          onDeleteTask={onDeleteTask}
+                                        />
                                     );
                                   })}
                                 </ul>
@@ -508,13 +421,12 @@ export function DualChecklists({
   onAddTask,
   onToggleTask,
   onDeleteTask,
-  onRescheduleTask,
+  onStartRescheduleTask,
   onOpenHistory,
   onOpenCanvasImport,
 }: DualChecklistsProps) {
   const [viewMode, setViewMode] = useState<StudyViewMode>('tasks');
   const [justCompletedId, setJustCompletedId] = useState<string | null>(null);
-  const [reschedulingTaskId, setReschedulingTaskId] = useState<string | null>(null);
 
   const visibleDaily = useMemo(
     () =>
@@ -570,7 +482,6 @@ export function DualChecklists({
     const overdue = overdueTaskIds
       ? overdueTaskIds.has(task.id)
       : Boolean(todayKey && isTaskOverdue(task, todayKey));
-    const isRescheduling = reschedulingTaskId === task.id;
     const showDailyMeta = !isStudy && (Boolean(formattedDue) || Boolean(task.notes));
     const hasSubline = isStudy || showDailyMeta;
     const showPop = justCompletedId === task.id && task.completed;
@@ -711,14 +622,12 @@ export function DualChecklists({
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            {overdue && onRescheduleTask && (
+            {overdue && onStartRescheduleTask && (
               <button
                 type="button"
-                onClick={() =>
-                  setReschedulingTaskId((cur) => (cur === task.id ? null : task.id))
-                }
-                aria-label={`Reschedule "${displayTitle}"`}
-                title="Reschedule"
+                onClick={() => onStartRescheduleTask(task)}
+                aria-label={`Reschedule "${displayTitle}" on calendar`}
+                title="Reschedule on calendar"
                 data-testid={`task-reschedule-btn-${task.id}`}
                 className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#A94942] dark:text-[#E07A73] hover:bg-[#FEF2F2] dark:hover:bg-[#7F1D1D]/30 transition-colors cursor-pointer"
               >
@@ -736,18 +645,6 @@ export function DualChecklists({
             </button>
           </div>
         </div>
-
-        {isRescheduling && todayKey && onRescheduleTask && (
-          <InlineRescheduleStrip
-            task={task}
-            todayKey={todayKey}
-            onSelectDate={(dateKey) => {
-              onRescheduleTask(task, dateKey);
-              setReschedulingTaskId(null);
-            }}
-            onClose={() => setReschedulingTaskId(null)}
-          />
-        )}
       </li>
     );
   };
@@ -832,9 +729,7 @@ export function DualChecklists({
           studyTasks={visibleStudy}
           todayKey={todayKey}
           overdueTaskIds={overdueTaskIds}
-          reschedulingTaskId={reschedulingTaskId}
-          onSetReschedulingTaskId={setReschedulingTaskId}
-          onRescheduleTask={onRescheduleTask}
+          onStartRescheduleTask={onStartRescheduleTask}
           onToggleTask={handleToggleWithFeedback}
           onDeleteTask={onDeleteTask}
           onOpenCanvasImport={onOpenCanvasImport}
