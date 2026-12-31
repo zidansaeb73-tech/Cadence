@@ -1869,7 +1869,8 @@ export function CalendarOverview({
             <div className={viewMode === 'week' ? 'min-w-[660px] lg:min-w-0' : 'w-full'}>
             {/* Sticky Day Header */}
             <div
-              className="sticky top-0 z-20 grid border-b border-[#E6E6E4] dark:border-[#232734] bg-[#FAFAFA] dark:bg-[#13161E]"
+              data-testid="calendar-sticky-header"
+              className="sticky top-0 z-30 grid border-b border-[#E6E6E4] dark:border-[#232734] bg-[#FAFAFA] dark:bg-[#13161E]"
               style={{
                 gridTemplateColumns: `${timeGutterWidthPx}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
               }}
@@ -2015,7 +2016,7 @@ export function CalendarOverview({
 
             {/* Hourly Grid (6 AM – 11:59 PM) */}
             <div
-              className={`grid relative ${activeInteraction ? 'select-none cursor-ns-resize' : ''}`}
+              className={`isolate z-0 grid relative ${activeInteraction ? 'select-none cursor-ns-resize' : ''}`}
               style={{
                 gridTemplateColumns: `${timeGutterWidthPx}px repeat(${visibleDays.length}, minmax(0, 1fr))`,
                 height: `${HOURS.length * hourHeightPx}px`,
