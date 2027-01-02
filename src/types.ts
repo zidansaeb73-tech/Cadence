@@ -33,6 +33,7 @@ export interface CalendarEventItem {
   location?: string;
   description?: string;
   colorId?: string;
+  subjectId?: string;
   subjectLabel?: string;
   workType?: StudyWorkType;
   completed?: boolean;

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Check, History, Trash2, X } from 'lucide-react';
+import { CalendarPlus, Check, History, Trash2, X } from 'lucide-react';
 import { WorkTypeIcon } from './WorkTypeIcon';
 import type { AcademicModule, TaskHistoryEntry } from '../types';
 import { getSubjectWorkHex, matchSubjectInModules } from '../utils/schedule';
@@ -9,6 +9,7 @@ interface TaskHistoryModalProps {
   entries: TaskHistoryEntry[];
   modules: AcademicModule[];
   onClose: () => void;
+  onRescheduleEntry?: (entry: TaskHistoryEntry) => void;
   onDeleteEntry?: (entry: TaskHistoryEntry) => void;
 }
 
@@ -23,6 +24,7 @@ export function TaskHistoryModal({
   entries,
   modules,
   onClose,
+  onRescheduleEntry,
   onDeleteEntry,
 }: TaskHistoryModalProps) {
   useEffect(() => {
@@ -124,6 +126,18 @@ export function TaskHistoryModal({
                       {shortCode && <span>{shortCode}</span>}
                       {shortCode && dateLabel && <span aria-hidden="true">·</span>}
                       {dateLabel && <span>{dateLabel}</span>}
+                      {isStudy && onRescheduleEntry && (
+                        <button
+                          type="button"
+                          onClick={() => onRescheduleEntry(entry)}
+                          data-testid={`history-reschedule-btn-${entry.id}`}
+                          aria-label={`Schedule "${entry.title}" again`}
+                          title="Schedule again"
+                          className="h-6 w-6 ml-0.5 inline-flex items-center justify-center rounded-md text-[#3F5E78] dark:text-[#8FB4D4] opacity-80 hover:opacity-100 hover:bg-[#F4F4F5] dark:hover:bg-[#1E222D] transition-all cursor-pointer"
+                        >
+                          <CalendarPlus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {onDeleteEntry && (
                         <button
                           type="button"

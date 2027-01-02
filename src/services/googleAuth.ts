@@ -7,8 +7,10 @@ import {
 import { auth } from './firebase';
 
 import {
+  isStoredTokenExpiringSoon,
   isValidStoredToken,
   readStoredAccessTokenSync,
+  readStoredTokenEntrySync,
   TOKEN_STORAGE_KEY,
   writeCachedUserHint,
   type StoredToken,
@@ -20,7 +22,7 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/tasks',
 ];
 
-const TOKEN_TTL_MS = 55 * 60 * 1000; // Google OAuth access tokens typically live ~60 min
+const TOKEN_TTL_MS = 58 * 60 * 1000; // Google OAuth access tokens expire after ~60 min
 const IDB_NAME = 'cadence-auth-store';
 const IDB_STORE = 'tokens';
 const IDB_KEY = 'workspace-access-token';
@@ -240,6 +242,38 @@ export const getAccessToken = async (): Promise<string | null> => {
   const idbToken = await loadIdbToken();
   if (idbToken) {
     cachedAccessToken = idbToken.accessToken;
+    return idbToken.accessToken;
+  }
+  return null;
+};
+
+export const isAccessTokenExpiringSoon = (): boolean => {
+  const entry = readStoredTokenEntrySync();
+  return isStoredTokenExpiringSoon(entry);
+};
+
+/**
+ * Checks in-memory, localStorage, and IndexedDB for a valid (possibly refreshed
+ * in another tab) Workspace access token. Never opens a popup window.
+ */
+export const getOrRecheckAccessToken = async (
+  excludeToken?: string | null
+): Promise<string | null> => {
+  const syncToken = loadStoredToken();
+  if (syncToken && syncToken !== excludeToken) {
+    cachedAccessToken = syncToken;
+    return syncToken;
+  }
+  const idbToken = await loadIdbToken();
+  if (idbToken && idbToken.accessToken !== excludeToken) {
+    cachedAccessToken = idbToken.accessToken;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(idbToken));
+      } catch {
+        // ignore storage errors
+      }
+    }
     return idbToken.accessToken;
   }
   return null;

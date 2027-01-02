@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addMinutesToTimeString,
+  autoColorizeCalendarEvents,
   buildAutonomousPlan,
+  buildHistoryReschedulePlacementDraft,
   buildQuickBarSubjectPlacementDraft,
   buildRRule,
   classifyChecklistCategory,
   computeDayEventLayout,
+  mergeRemoteEventsWithLocalMeta,
+  mergeRemoteTasksWithLocalMeta,
   extractExamsFromCalendarEvents,
   formatDueStatus,
   formatRRuleHuman,
@@ -4473,3 +4477,181 @@ test('buildTaskReschedulePlacementDraft and buildEventReschedulePlacementDraft w
   assert.equal(eventDraft.defaultDurationMin, 90);
   assert.equal(eventDraft.includeTask, false);
 });
+
+test('autoColorizeCalendarEvents keeps explicit subjectId and color even when title is generic', () => {
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1',
+      targetEcs: 15,
+      colorId: '2',
+      subjects: [
+        {
+          id: 'sub-math-2',
+          code: 'MATH2',
+          name: 'Mathematics 2',
+          ecs: 5,
+          colorId: '3',
+        },
+      ],
+    },
+  ];
+
+  const [colored] = autoColorizeCalendarEvents(
+    [
+      {
+        id: 'ev-math-generic',
+        title: 'Chapter 4 exercises',
+        start: '2027-01-04T10:00:00.000Z',
+        end: '2027-01-04T11:30:00.000Z',
+        isAllDay: false,
+        workType: 'study',
+        subjectId: 'sub-math-2',
+        source: 'google',
+      },
+    ],
+    modules
+  );
+
+  assert.equal(colored.subjectId, 'sub-math-2');
+  assert.equal(colored.subjectLabel, 'Mathematics 2');
+  assert.equal(colored.workType, 'study');
+  assert.equal(
+    colored.colorId,
+    resolveStudyBlockColorId('study', modules[0].subjects[0], modules[0])
+  );
+});
+
+test('mergeRemoteEventsWithLocalMeta and mergeRemoteTasksWithLocalMeta preserve subjectId across background sync and cross-device reloads', () => {
+  const prevEvents = [
+    {
+      id: 'ev-1',
+      title: 'Practice integrals',
+      start: '2027-01-04T10:00:00.000Z',
+      end: '2027-01-04T11:00:00.000Z',
+      isAllDay: false,
+      subjectId: 'sub-math-2',
+      subjectLabel: 'Mathematics 2',
+      workType: 'study' as const,
+      linkedTaskId: 'task-1',
+      colorId: '3',
+      source: 'google' as const,
+    },
+  ];
+  const remoteEventsMissingMeta = [
+    {
+      id: 'ev-1',
+      title: 'Practice integrals',
+      start: '2027-01-04T10:00:00.000Z',
+      end: '2027-01-04T11:00:00.000Z',
+      isAllDay: false,
+      source: 'google' as const,
+    },
+  ];
+
+  const mergedEvents = mergeRemoteEventsWithLocalMeta(remoteEventsMissingMeta, prevEvents);
+  assert.equal(mergedEvents[0].subjectId, 'sub-math-2');
+  assert.equal(mergedEvents[0].subjectLabel, 'Mathematics 2');
+  assert.equal(mergedEvents[0].workType, 'study');
+  assert.equal(mergedEvents[0].linkedTaskId, 'task-1');
+  assert.equal(mergedEvents[0].colorId, '3');
+
+  // Fresh mobile device: prevTasks and metaById are empty, only paired Google Calendar event carries subjectId + workType
+  const remoteRawTasks = [
+    {
+      id: 'task-1',
+      title: 'Practice integrals',
+      completed: false,
+      category: 'study_uni' as const,
+      source: 'google' as const,
+      updatedAt: '2027-01-04T09:00:00.000Z',
+    },
+    {
+      id: 'task-daily',
+      title: 'Buy milk',
+      completed: false,
+      category: 'daily_life' as const,
+      source: 'google' as const,
+      updatedAt: '2027-01-04T09:00:00.000Z',
+    },
+  ];
+  const restoredTasks = mergeRemoteTasksWithLocalMeta(remoteRawTasks, [], {}, mergedEvents);
+  assert.equal(restoredTasks[0].subjectId, 'sub-math-2');
+  assert.equal(restoredTasks[0].workType, 'study');
+  assert.equal(restoredTasks[0].calendarEventId, 'ev-1');
+  assert.equal(restoredTasks[1].subjectId, undefined);
+  assert.equal(restoredTasks[1].workType, undefined);
+
+  // Saved local meta cache also preserves subjectId even when calendar event is outside fetch window
+  const restoredFromCache = mergeRemoteTasksWithLocalMeta(
+    [remoteRawTasks[0]],
+    [],
+    { 'task-1': { subjectId: 'sub-math-2', workType: 'assignment', calendarEventId: 'ev-old' } },
+    []
+  );
+  assert.equal(restoredFromCache[0].subjectId, 'sub-math-2');
+  assert.equal(restoredFromCache[0].workType, 'assignment');
+  assert.equal(restoredFromCache[0].calendarEventId, 'ev-old');
+
+  // Same reference returned when nothing changed and no pending local tasks
+  const unchanged = mergeRemoteTasksWithLocalMeta(restoredTasks, restoredTasks, {}, mergedEvents);
+  assert.equal(unchanged, restoredTasks);
+});
+
+test('buildHistoryReschedulePlacementDraft creates a fresh study/work placement keeping subjectId and workType', () => {
+  const modules = [
+    {
+      id: 'mod-1',
+      name: 'Module 1',
+      targetEcs: 15,
+      colorId: '2',
+      subjects: [
+        {
+          id: 'sub-math-2',
+          code: 'MATH2',
+          name: 'Mathematics 2',
+          ecs: 5,
+          colorId: '3',
+        },
+      ],
+    },
+  ];
+
+  const studyDraft = buildHistoryReschedulePlacementDraft(
+    {
+      id: 'hist-1',
+      title: 'Chapter 4 exercises',
+      category: 'study_uni',
+      workType: 'study',
+      subjectId: 'sub-math-2',
+      notes: 'Problems 1-12',
+      completedAt: '2027-01-01T14:00:00.000Z',
+    },
+    modules
+  );
+  assert.equal(studyDraft.title, 'Chapter 4 exercises');
+  assert.equal(studyDraft.category, 'study_uni');
+  assert.equal(studyDraft.workType, 'study');
+  assert.equal(studyDraft.subjectId, 'sub-math-2');
+  assert.equal(studyDraft.notes, 'Problems 1-12');
+  assert.equal(studyDraft.includeTask, true);
+  assert.equal(studyDraft.rescheduleTaskId, undefined);
+  assert.equal(studyDraft.rescheduleEventId, undefined);
+  assert.equal(studyDraft.lockedContext, 'general');
+
+  const workDraft = buildHistoryReschedulePlacementDraft(
+    {
+      id: 'hist-2',
+      title: 'Lab report draft',
+      category: 'study_uni',
+      workType: 'assignment',
+      subjectId: 'sub-math-2',
+      completedAt: '2027-01-01T16:00:00.000Z',
+    },
+    modules
+  );
+  assert.equal(workDraft.workType, 'assignment');
+  assert.equal(workDraft.subjectId, 'sub-math-2');
+  assert.equal(workDraft.includeTask, true);
+});
+

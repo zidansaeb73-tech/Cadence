@@ -736,7 +736,7 @@ function resolveEventDisplay(
   const matched = matchSubjectInModules(
     `${ev.title} ${ev.description ?? ''} ${linkedTask?.title ?? ''}`,
     modules,
-    linkedTask?.subjectId
+    ev.subjectId ?? linkedTask?.subjectId
   );
   const subjectLabel = (
     ev.subjectLabel ||

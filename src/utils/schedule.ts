@@ -3008,8 +3008,9 @@ export function autoColorizeCalendarEvents(
       ? `${titleText} ${structuredActivity}`.trim()
       : titleText;
 
-    // Prefer title-based subject matching so cross-references in descriptions don't miscolor events.
+    // Prefer explicit subjectId, then title-based subject matching so cross-references in descriptions don't miscolor events.
     const matched =
+      (ev.subjectId ? matchSubjectInModules(titleText, modules, ev.subjectId) : null) ??
       matchSubjectInModules(titleText, modules) ??
       matchSubjectInModules(combinedText, modules);
 
@@ -3070,11 +3071,20 @@ export function autoColorizeCalendarEvents(
         colorId = resolveStudyBlockColorId(workType, null, null);
       }
 
-      if (ev.source === 'google' || !ev.colorId || !ev.workType) {
+      const resolvedSubjectId = matched?.subject.id ?? ev.subjectId;
+      const resolvedSubjectLabel =
+        ev.subjectLabel ||
+        matched?.subject.name ||
+        matched?.subject.code ||
+        undefined;
+
+      if (ev.source === 'google' || !ev.colorId || !ev.workType || (resolvedSubjectId && !ev.subjectId)) {
         return {
           ...ev,
           workType,
           colorId,
+          subjectId: resolvedSubjectId,
+          subjectLabel: resolvedSubjectLabel,
         };
       }
       return ev;
@@ -4773,7 +4783,7 @@ export function buildEventReschedulePlacementDraft(
   const base = buildQuickBarSubjectPlacementDraft(event.title, modules, {
     category,
     workType,
-    subjectId: primaryTask?.subjectId,
+    subjectId: event.subjectId ?? primaryTask?.subjectId,
     linkedTaskId: primaryTask?.id ?? event.linkedTaskId,
     description: event.description ?? '',
     notes: primaryTask?.notes ?? '',
@@ -4791,5 +4801,173 @@ export function buildEventReschedulePlacementDraft(
     rescheduleTaskId: primaryTask?.id ?? event.linkedTaskId,
     defaultDurationMin,
   };
+}
+
+export interface PersistedTaskMeta {
+  subjectId?: string;
+  workType?: StudyWorkType;
+  calendarEventId?: string;
+}
+
+/**
+ * Merges freshly fetched Google Calendar events with local metadata and in-flight
+ * optimistic creations so background syncs never strip an explicitly chosen subject
+ * or downgrade a subject block to a generic Study tag.
+ */
+export function mergeRemoteEventsWithLocalMeta(
+  remoteEvents: CalendarEventItem[],
+  prevEvents: CalendarEventItem[],
+  pendingIds: ReadonlySet<string> = new Set(),
+  deletedTempIds: ReadonlySet<string> = new Set()
+): CalendarEventItem[] {
+  const prevById = new Map<string, CalendarEventItem>();
+  for (const ev of prevEvents) {
+    prevById.set(ev.id, ev);
+  }
+
+  const enrichedRemote = remoteEvents.map((ev) => {
+    const prevEv = prevById.get(ev.id);
+    if (!prevEv) return ev;
+    const subjectId = ev.subjectId ?? prevEv.subjectId;
+    const subjectLabel = ev.subjectLabel ?? prevEv.subjectLabel;
+    const workType = ev.workType ?? prevEv.workType;
+    const linkedTaskId = ev.linkedTaskId ?? prevEv.linkedTaskId;
+    const colorId = ev.colorId ?? prevEv.colorId;
+    if (
+      subjectId === ev.subjectId &&
+      subjectLabel === ev.subjectLabel &&
+      workType === ev.workType &&
+      linkedTaskId === ev.linkedTaskId &&
+      colorId === ev.colorId
+    ) {
+      return ev;
+    }
+    return {
+      ...ev,
+      subjectId,
+      subjectLabel,
+      workType,
+      linkedTaskId,
+      colorId,
+    };
+  });
+
+  const pendingLocal = prevEvents.filter(
+    (ev) => pendingIds.has(ev.id) && !deletedTempIds.has(ev.id)
+  );
+  if (pendingLocal.length === 0) return enrichedRemote;
+
+  const merged = [...enrichedRemote];
+  const seen = new Set(merged.map((ev) => ev.id));
+  for (const localEv of pendingLocal) {
+    if (!seen.has(localEv.id)) {
+      merged.push(localEv);
+    }
+  }
+  merged.sort((a, b) => a.start.localeCompare(b.start));
+  return merged;
+}
+
+/**
+ * Merges freshly fetched Google Tasks with local task metadata, persisted cache,
+ * and paired Google Calendar event metadata (from extendedProperties.private) so
+ * subjectId, workType, and calendarEventId survive background syncs, reloads,
+ * and fresh mobile sessions without polluting visible Google Tasks notes.
+ */
+export function mergeRemoteTasksWithLocalMeta(
+  remoteTasks: TodoTaskItem[],
+  prevTasks: TodoTaskItem[],
+  metaById: Record<string, PersistedTaskMeta> = {},
+  syncedEvents: CalendarEventItem[] = [],
+  pendingIds: ReadonlySet<string> = new Set(),
+  deletedTempIds: ReadonlySet<string> = new Set()
+): TodoTaskItem[] {
+  const prevById = new Map<string, TodoTaskItem>();
+  for (const t of prevTasks) {
+    prevById.set(t.id, t);
+  }
+
+  const eventByLinkedTaskId = new Map<string, CalendarEventItem>();
+  for (const ev of syncedEvents) {
+    if (ev.linkedTaskId && !eventByLinkedTaskId.has(ev.linkedTaskId)) {
+      eventByLinkedTaskId.set(ev.linkedTaskId, ev);
+    }
+  }
+
+  let anyChanged = false;
+  const enrichedRemote = remoteTasks.map((t) => {
+    const prevTask = prevById.get(t.id);
+    const savedMeta = metaById[t.id];
+    const pairedEvent = eventByLinkedTaskId.get(t.id);
+    const isStudy = t.category === 'study_uni';
+
+    const pairedStudyWorkType: StudyWorkType | undefined =
+      pairedEvent?.workType === 'assignment' || pairedEvent?.workType === 'study'
+        ? pairedEvent.workType
+        : undefined;
+
+    const subjectId = isStudy
+      ? t.subjectId ?? prevTask?.subjectId ?? savedMeta?.subjectId ?? pairedEvent?.subjectId
+      : undefined;
+    const workType = isStudy
+      ? t.workType ?? prevTask?.workType ?? savedMeta?.workType ?? pairedStudyWorkType
+      : undefined;
+    const calendarEventId =
+      t.calendarEventId ??
+      prevTask?.calendarEventId ??
+      savedMeta?.calendarEventId ??
+      pairedEvent?.id;
+
+    if (
+      subjectId === t.subjectId &&
+      workType === t.workType &&
+      calendarEventId === t.calendarEventId
+    ) {
+      return t;
+    }
+    anyChanged = true;
+    return {
+      ...t,
+      subjectId,
+      workType,
+      calendarEventId,
+    };
+  });
+
+  const pendingLocal = prevTasks.filter(
+    (t) => pendingIds.has(t.id) && !deletedTempIds.has(t.id)
+  );
+  if (pendingLocal.length === 0) return anyChanged ? enrichedRemote : remoteTasks;
+
+  const merged = [...enrichedRemote];
+  const seen = new Set(merged.map((t) => t.id));
+  for (const localTask of pendingLocal) {
+    if (!seen.has(localTask.id)) {
+      merged.unshift(localTask);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Builds a fresh calendar placement draft from a completed study/work history entry
+ * so multi-day study sessions can be scheduled again without altering the completed record.
+ */
+export function buildHistoryReschedulePlacementDraft(
+  entry: TaskHistoryEntry,
+  modules: AcademicModule[]
+): UpcomingSchedulePlacementDraft {
+  const workType: 'study' | 'assignment' =
+    entry.workType === 'assignment' ? 'assignment' : 'study';
+
+  return buildQuickBarSubjectPlacementDraft(entry.title, modules, {
+    category: 'study_uni',
+    workType,
+    subjectId: entry.subjectId,
+    notes: entry.notes ?? '',
+    description: entry.notes ?? '',
+    includeTask: true,
+    lockedContext: 'general',
+  });
 }
 

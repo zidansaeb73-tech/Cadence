@@ -277,6 +277,8 @@ export async function fetchGoogleCalendarEvents(
           (!isAllDay && Boolean(start) && start === end);
         const workType = parseWorkTypeProp(priv?.cadenceWorkType);
         const linkedTaskId = priv?.cadenceLinkedTaskId;
+        const subjectId = priv?.cadenceSubjectId || undefined;
+        const subjectLabel = priv?.cadenceSubjectLabel || undefined;
         const rrule = ev.recurrence?.[0];
         return {
           id: ev.id,
@@ -288,6 +290,8 @@ export async function fetchGoogleCalendarEvents(
           location: ev.location,
           description: ev.description,
           colorId: ev.colorId,
+          subjectId,
+          subjectLabel,
           workType,
           linkedTaskId,
           recurrenceRule: rrule,
@@ -364,6 +368,8 @@ export async function createGoogleCalendarEvent(
     recurrenceRule?: string;
     colorId?: string;
     workType?: StudyWorkType;
+    subjectId?: string;
+    subjectLabel?: string;
     linkedTaskId?: string;
   }
 ): Promise<CalendarEventItem> {
@@ -412,6 +418,12 @@ export async function createGoogleCalendarEvent(
   }
   if (draft.workType) {
     privateProps.cadenceWorkType = draft.workType;
+  }
+  if (draft.subjectId) {
+    privateProps.cadenceSubjectId = draft.subjectId;
+  }
+  if (draft.subjectLabel) {
+    privateProps.cadenceSubjectLabel = draft.subjectLabel;
   }
   if (draft.linkedTaskId) {
     privateProps.cadenceLinkedTaskId = draft.linkedTaskId;
@@ -464,6 +476,8 @@ export async function createGoogleCalendarEvent(
     location: created.location,
     description: created.description,
     colorId: created.colorId ?? draft.colorId,
+    subjectId: createdPriv?.cadenceSubjectId || draft.subjectId,
+    subjectLabel: createdPriv?.cadenceSubjectLabel || draft.subjectLabel,
     workType: parseWorkTypeProp(createdPriv?.cadenceWorkType) ?? draft.workType,
     linkedTaskId: createdPriv?.cadenceLinkedTaskId ?? draft.linkedTaskId,
     recurrenceRule: created.recurrence?.[0] ?? draft.recurrenceRule,

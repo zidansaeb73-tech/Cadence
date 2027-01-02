@@ -18,6 +18,7 @@ import type { CloudProfileMeta } from './services/cloudSync';
 import {
   readCachedUserHint,
   readStoredAccessTokenSync,
+  TOKEN_STORAGE_KEY,
   type CachedUserHint,
 } from './services/localAuthCache';
 import {
@@ -54,6 +55,7 @@ import {
   buildAutonomousPlan,
   buildHabitDateToggleWithAutoSync,
   buildHabitWeekdayToggleUpdate,
+  buildHistoryReschedulePlacementDraft,
   buildTaskReschedulePlacementDraft,
   buildUpcomingAssignmentScheduleDraft,
   buildUpcomingExamScheduleDraft,
@@ -71,6 +73,8 @@ import {
   hasMeaningfulDescription,
   matchSubjectInModules,
   mergeCalendarAndStoredExams,
+  mergeRemoteEventsWithLocalMeta,
+  mergeRemoteTasksWithLocalMeta,
   removeTaskIdsFromHistory,
   rescheduleCalendarEventSchedule,
   resolveDraftClassification,
@@ -81,6 +85,7 @@ import {
   syncCompletedTasksToHistory,
   toLocalDateKey,
   type CalendarEventScheduleUpdate,
+  type PersistedTaskMeta,
   type UpcomingSchedulePlacementDraft,
 } from './utils/schedule';
 import { applyThemeToDocument, resolveInitialTheme } from './utils/theme';
@@ -138,6 +143,17 @@ async function getAccessToken(): Promise<string | null> {
   return mod.getAccessToken();
 }
 
+async function getSilentAccessToken(
+  excludeToken?: string | null
+): Promise<string | null> {
+  if (!excludeToken) {
+    const fastToken = readStoredAccessTokenSync();
+    if (fastToken) return fastToken;
+  }
+  const mod = await loadGoogleAuth();
+  return mod.getOrRecheckAccessToken(excludeToken);
+}
+
 const STORAGE_KEYS = {
   theme: 'cadence-theme',
   modules: 'cadence-modules-v1',
@@ -155,6 +171,7 @@ const STORAGE_KEYS = {
   habitScheduleOverrides: 'cadence-habit-schedule-overrides-v1',
   eventsCache: 'cadence-events-cache-v1',
   tasksCache: 'cadence-tasks-cache-v1',
+  taskMeta: 'cadence-task-meta-v1',
   taskListIdsCache: 'cadence-tasklist-ids-v1',
 } as const;
 
@@ -258,6 +275,56 @@ export default function App() {
   taskListIdsRef.current = taskListIds;
   const [isLoadingTasks, setIsLoadingTasks] = useState(false);
 
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+
+  const taskMetaRef = useRef<Record<string, PersistedTaskMeta>>(
+    (() => {
+      const saved = loadJsonFromStorage<Record<string, PersistedTaskMeta>>(
+        STORAGE_KEYS.taskMeta
+      );
+      return saved && typeof saved === 'object' ? saved : {};
+    })()
+  );
+
+  const persistTaskMeta = useCallback(
+    (taskId: string, patch: PersistedTaskMeta) => {
+      if (!taskId || taskId.startsWith('opt-') || taskId.startsWith('preview-')) {
+        return;
+      }
+      if (!patch.subjectId && !patch.workType && !patch.calendarEventId) {
+        return;
+      }
+      const prev = taskMetaRef.current[taskId];
+      const nextEntry: PersistedTaskMeta = {
+        subjectId: patch.subjectId ?? prev?.subjectId,
+        workType: patch.workType ?? prev?.workType,
+        calendarEventId: patch.calendarEventId ?? prev?.calendarEventId,
+      };
+      if (
+        prev &&
+        prev.subjectId === nextEntry.subjectId &&
+        prev.workType === nextEntry.workType &&
+        prev.calendarEventId === nextEntry.calendarEventId
+      ) {
+        return;
+      }
+      taskMetaRef.current = {
+        ...taskMetaRef.current,
+        [taskId]: nextEntry,
+      };
+      try {
+        window.localStorage.setItem(
+          STORAGE_KEYS.taskMeta,
+          JSON.stringify(taskMetaRef.current)
+        );
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
   useEffectAfterMount(() => {
     try {
       const cacheable = events.filter(
@@ -275,6 +342,31 @@ export default function App() {
         (t) => t.source === 'google' && !t.id.startsWith('opt-')
       );
       window.localStorage.setItem(STORAGE_KEYS.tasksCache, JSON.stringify(cacheable));
+      let metaChanged = false;
+      const nextMeta = { ...taskMetaRef.current };
+      for (const t of cacheable) {
+        if (t.subjectId || t.workType || t.calendarEventId) {
+          const prev = nextMeta[t.id];
+          const updated: PersistedTaskMeta = {
+            subjectId: t.subjectId ?? prev?.subjectId,
+            workType: t.workType ?? prev?.workType,
+            calendarEventId: t.calendarEventId ?? prev?.calendarEventId,
+          };
+          if (
+            !prev ||
+            prev.subjectId !== updated.subjectId ||
+            prev.workType !== updated.workType ||
+            prev.calendarEventId !== updated.calendarEventId
+          ) {
+            nextMeta[t.id] = updated;
+            metaChanged = true;
+          }
+        }
+      }
+      if (metaChanged) {
+        taskMetaRef.current = nextMeta;
+        window.localStorage.setItem(STORAGE_KEYS.taskMeta, JSON.stringify(nextMeta));
+      }
     } catch {
       // ignore storage errors
     }
@@ -812,7 +904,7 @@ export default function App() {
       token: string,
       silent = false,
       range?: { timeMin: string; timeMax: string },
-      options?: { forceRefreshCalendars?: boolean }
+      options?: { forceRefreshCalendars?: boolean; isAuthRetry?: boolean }
     ) => {
       if (!silent) {
         setIsLoadingCalendar(true);
@@ -850,15 +942,12 @@ export default function App() {
           };
 
       let hadAuthError = false;
+      let authErrorMessage = 'Google Workspace session expired.';
       const handleErr = (err: unknown) => {
         if (err instanceof GoogleApiAuthError) {
           if (!hadAuthError) {
             hadAuthError = true;
-            clearCachedAccessToken();
-            clearGoogleCalendarListCache();
-            fetchedCalendarWindowRef.current = null;
-            setNeedsAuth(true);
-            setWorkspaceError(err.message);
+            authErrorMessage = err.message;
           }
         } else if (!silent) {
           setWorkspaceError(
@@ -869,32 +958,45 @@ export default function App() {
         }
       };
 
+      let latestSyncedEvents: CalendarEventItem[] = eventsRef.current;
+
       // Fetch calendar and tasks independently so calendar events render immediately
       // without waiting for Google Tasks round-trips.
       const calPromise = fetchGoogleCalendarEvents(token, fetchRange, {
         forceRefreshCalendars: options?.forceRefreshCalendars,
       })
         .then((calResult) => {
-          setEvents((prev) => {
-            const remoteFiltered = calResult.events.filter(
-              (ev) => !deletedRemoteIdsRef.current.has(ev.id)
-            );
-            const pendingLocal = prev.filter(
-              (ev) =>
-                inFlightEventCreationsRef.current.has(ev.id) &&
-                !deletedTempIdsRef.current.has(ev.id)
-            );
-            if (pendingLocal.length === 0) return remoteFiltered;
-            const merged = [...remoteFiltered];
-            const seen = new Set(merged.map((ev) => ev.id));
-            for (const localEv of pendingLocal) {
-              if (!seen.has(localEv.id)) {
-                merged.push(localEv);
-              }
-            }
-            merged.sort((a, b) => a.start.localeCompare(b.start));
-            return merged;
-          });
+          const remoteFiltered = calResult.events.filter(
+            (ev) => !deletedRemoteIdsRef.current.has(ev.id)
+          );
+          const pendingEventIds = new Set(inFlightEventCreationsRef.current.keys());
+          const nextEvents = mergeRemoteEventsWithLocalMeta(
+            remoteFiltered,
+            eventsRef.current,
+            pendingEventIds,
+            deletedTempIdsRef.current
+          );
+          latestSyncedEvents = nextEvents;
+          setEvents((prev) =>
+            mergeRemoteEventsWithLocalMeta(
+              remoteFiltered,
+              prev,
+              new Set(inFlightEventCreationsRef.current.keys()),
+              deletedTempIdsRef.current
+            )
+          );
+          // Reconcile any paired Google Tasks with fresh extendedProperties.private metadata
+          // (so even fresh reloads/mobile devices restore subjectId/workType when events arrive after tasks).
+          setTasks((prev) =>
+            mergeRemoteTasksWithLocalMeta(
+              prev,
+              prev,
+              taskMetaRef.current,
+              nextEvents,
+              new Set(inFlightTaskCreationsRef.current.keys()),
+              deletedTempIdsRef.current
+            )
+          );
           const minMs = new Date(fetchRange.timeMin).getTime();
           const maxMs = new Date(fetchRange.timeMax).getTime();
           if (Number.isFinite(minMs) && Number.isFinite(maxMs)) {
@@ -936,20 +1038,14 @@ export default function App() {
           const remoteFiltered = googleTasks.filter(
             (t) => !deletedRemoteIdsRef.current.has(t.id)
           );
-          const pendingLocal = prev.filter(
-            (t) =>
-              inFlightTaskCreationsRef.current.has(t.id) &&
-              !deletedTempIdsRef.current.has(t.id)
+          return mergeRemoteTasksWithLocalMeta(
+            remoteFiltered,
+            prev,
+            taskMetaRef.current,
+            latestSyncedEvents,
+            new Set(inFlightTaskCreationsRef.current.keys()),
+            deletedTempIdsRef.current
           );
-          if (pendingLocal.length === 0) return remoteFiltered;
-          const merged = [...remoteFiltered];
-          const seen = new Set(merged.map((t) => t.id));
-          for (const localTask of pendingLocal) {
-            if (!seen.has(localTask.id)) {
-              merged.unshift(localTask);
-            }
-          }
-          return merged;
         });
       })()
         .catch(handleErr)
@@ -958,7 +1054,28 @@ export default function App() {
         });
 
       await Promise.all([calPromise, tasksPromise]);
-      if (!hadAuthError) {
+      if (hadAuthError) {
+        if (!options?.isAuthRetry) {
+          const refreshedToken = await getSilentAccessToken(token);
+          if (refreshedToken) {
+            setNeedsAuth(false);
+            setWorkspaceError(null);
+            await loadGoogleWorkspaceData(refreshedToken, silent, range, {
+              ...options,
+              isAuthRetry: true,
+            });
+            return;
+          }
+        }
+        clearCachedAccessToken();
+        clearGoogleCalendarListCache();
+        fetchedCalendarWindowRef.current = null;
+        setNeedsAuth(true);
+        if (!silent) {
+          setWorkspaceError(authErrorMessage);
+        }
+      } else {
+        setNeedsAuth(false);
         lastSyncAtRef.current = Date.now();
       }
     },
@@ -1430,19 +1547,22 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [cloudUid, isCloudReady, taskHistory, handleCloudWriteError]);
 
-  // Two-way automatic background sync when returning to tab or periodically while connected
+  // Two-way automatic background sync + proactive silent token refresh
   useEffect(() => {
-    if (!isGoogleConnected) return;
+    if (!effectiveUser) return;
 
     const triggerSilentSync = async () => {
       if (
         inFlightMutationCountRef.current > 0 ||
-        Date.now() - lastSyncAtRef.current < 2_000
+        (isGoogleConnected && Date.now() - lastSyncAtRef.current < 2_000)
       ) {
         return;
       }
-      const token = await getAccessToken();
+      const token = await getSilentAccessToken();
       if (token) {
+        if (!isGoogleConnected) {
+          setNeedsAuth(false);
+        }
         await loadGoogleWorkspaceData(token, true);
       }
     };
@@ -1455,8 +1575,14 @@ export default function App() {
         void triggerSilentSync();
       }
     };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_STORAGE_KEY && e.newValue) {
+        void triggerSilentSync();
+      }
+    };
 
     window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -1466,17 +1592,19 @@ export default function App() {
 
     return () => {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(intervalId);
     };
-  }, [isGoogleConnected, loadGoogleWorkspaceData]);
+  }, [effectiveUser, isGoogleConnected, loadGoogleWorkspaceData]);
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
     setWorkspaceError(null);
     try {
       const { googleSignIn } = await loadGoogleAuth();
-      const res = await googleSignIn('zidansaeb73@gmail.com');
+      const hint = user?.email ?? cachedUserHint?.email ?? undefined;
+      const res = await googleSignIn(hint);
       if (res) {
         setUser(res.user);
         setCachedUserHint(null);
@@ -1496,8 +1624,11 @@ export default function App() {
   };
 
   const resolveWorkspaceToken = useCallback(async (): Promise<string | null> => {
-    const existing = await getAccessToken();
-    if (existing) return existing;
+    const existing = await getSilentAccessToken();
+    if (existing) {
+      setNeedsAuth(false);
+      return existing;
+    }
     if (!user) return null;
     const { ensureInteractiveAccessToken } = await loadGoogleAuth();
     const refreshed = await ensureInteractiveAccessToken(user.email);
@@ -1507,6 +1638,28 @@ export default function App() {
     return refreshed;
   }, [user]);
 
+  const runWithAuthRetry = useCallback(
+    async <T,>(
+      initialToken: string,
+      action: (token: string) => Promise<T>
+    ): Promise<{ result: T; token: string }> => {
+      try {
+        return { result: await action(initialToken), token: initialToken };
+      } catch (err) {
+        if (err instanceof GoogleApiAuthError) {
+          const refreshed = await getSilentAccessToken(initialToken);
+          if (refreshed) {
+            setNeedsAuth(false);
+            return { result: await action(refreshed), token: refreshed };
+          }
+          clearCachedAccessToken();
+        }
+        throw err;
+      }
+    },
+    []
+  );
+
   const handleLogout = async () => {
     const { logout } = await loadGoogleAuth();
     await logout();
@@ -1515,9 +1668,11 @@ export default function App() {
     startupSyncedTokenRef.current = null;
     setPendingCalendarPlacement(null);
     deletedTaskHistoryIdsRef.current.clear();
+    taskMetaRef.current = {};
     try {
       window.localStorage.removeItem(STORAGE_KEYS.eventsCache);
       window.localStorage.removeItem(STORAGE_KEYS.tasksCache);
+      window.localStorage.removeItem(STORAGE_KEYS.taskMeta);
       window.localStorage.removeItem(STORAGE_KEYS.taskListIdsCache);
     } catch {
       // ignore storage errors
@@ -1562,7 +1717,7 @@ export default function App() {
       }
 
       if (isExpandingWindowRef.current) return;
-      const token = await getAccessToken();
+      const token = await getSilentAccessToken();
       if (!token) {
         setNeedsAuth(true);
         return;
@@ -1585,10 +1740,24 @@ export default function App() {
       isExpandingWindowRef.current = true;
       setIsLoadingCalendar(true);
       try {
-        const calResult = await fetchGoogleCalendarEvents(token, {
-          timeMin: new Date(fetchMin).toISOString(),
-          timeMax: new Date(fetchMax).toISOString(),
-        });
+        let calResult;
+        try {
+          calResult = await fetchGoogleCalendarEvents(token, {
+            timeMin: new Date(fetchMin).toISOString(),
+            timeMax: new Date(fetchMax).toISOString(),
+          });
+        } catch (err) {
+          if (err instanceof GoogleApiAuthError) {
+            const retryToken = await getSilentAccessToken(token);
+            if (!retryToken) throw err;
+            calResult = await fetchGoogleCalendarEvents(retryToken, {
+              timeMin: new Date(fetchMin).toISOString(),
+              timeMax: new Date(fetchMax).toISOString(),
+            });
+          } else {
+            throw err;
+          }
+        }
         setEvents((prev) => {
           const seen = new Set(
             prev.map((ev) => `${ev.calendarId ?? 'primary'}:${ev.id}:${ev.start}`)
@@ -1672,7 +1841,7 @@ export default function App() {
     setResetNotice(null);
 
     try {
-      const token = isGoogleConnected ? await getAccessToken() : null;
+      const token = isGoogleConnected ? await getSilentAccessToken() : null;
       if (token) {
         const studyGoogleTasks = tasks.filter(
           (t) =>
@@ -1776,11 +1945,13 @@ export default function App() {
             lastSyncAtRef.current = Date.now();
             void (async () => {
               try {
-                const token = await getAccessToken();
+                const token = await getSilentAccessToken();
                 if (!token) throw new GoogleApiAuthError();
-                await Promise.all(
-                  remoteToComplete.map((t) =>
-                    toggleGoogleTask(token, t.taskListId!, t.id, true)
+                await runWithAuthRetry(token, (t) =>
+                  Promise.all(
+                    remoteToComplete.map((taskItem) =>
+                      toggleGoogleTask(t, taskItem.taskListId!, taskItem.id, true)
+                    )
                   )
                 );
                 lastSyncAtRef.current = Date.now();
@@ -1881,6 +2052,7 @@ export default function App() {
     const cls = resolveDraftClassification(titleVal, modules, {
       forcedCategory: prefill?.category ?? 'study_uni',
       forcedWorkType: prefill?.workTypeLocked ? prefill.workType : undefined,
+      explicitSubjectId: prefill?.subjectId,
     });
     const resolvedSubjectId = prefill?.subjectId ?? cls.subjectId;
     const matchedResolved = resolvedSubjectId
@@ -2027,7 +2199,9 @@ export default function App() {
             if (!token) {
               throw new GoogleApiAuthError();
             }
-            await toggleGoogleTask(token, task.taskListId!, task.id, nextCompleted);
+            await runWithAuthRetry(token, (t) =>
+              toggleGoogleTask(t, task.taskListId!, task.id, nextCompleted)
+            );
             lastSyncAtRef.current = Date.now();
           } catch (err: unknown) {
             if (err instanceof GoogleApiAuthError) {
@@ -2214,16 +2388,18 @@ export default function App() {
           try {
             const token = await resolveWorkspaceToken();
             if (!token) throw new GoogleApiAuthError();
-            await Promise.all([
-              shouldSyncEvent
-                ? updateGoogleCalendarEventSchedule(token, event, schedule)
-                : Promise.resolve(),
-              ...remotePairedTasks.map((t) =>
-                t.taskListId
-                  ? updateGoogleTaskDue(token, t.taskListId, t.id, schedule.date)
-                  : Promise.resolve()
-              ),
-            ]);
+            await runWithAuthRetry(token, (t) =>
+              Promise.all([
+                shouldSyncEvent
+                  ? updateGoogleCalendarEventSchedule(t, event, schedule)
+                  : Promise.resolve(),
+                ...remotePairedTasks.map((taskItem) =>
+                  taskItem.taskListId
+                    ? updateGoogleTaskDue(t, taskItem.taskListId, taskItem.id, schedule.date)
+                    : Promise.resolve()
+                ),
+              ])
+            );
             lastSyncAtRef.current = Date.now();
           } catch (err: unknown) {
             if (err instanceof GoogleApiAuthError) {
@@ -2350,6 +2526,16 @@ export default function App() {
       });
     },
     []
+  );
+
+  const handleRescheduleHistoryEntry = useCallback(
+    (entry: TaskHistoryEntry) => {
+      setIsHistoryOpen(false);
+      activateUpcomingPlacement(
+        buildHistoryReschedulePlacementDraft(entry, modules)
+      );
+    },
+    [activateUpcomingPlacement, modules]
   );
 
   const handleScheduleCanvasStudyBlock = (assignment: CanvasAssignmentItem) => {
@@ -2492,6 +2678,7 @@ export default function App() {
           id: optCalId,
           calendarId: 'primary',
           title: calDraft.title,
+          subjectId: calDraft.subjectId,
           subjectLabel: resolvedSubjectLabel,
           start: startIso,
           end: endIso,
@@ -2565,20 +2752,25 @@ export default function App() {
       const taskPromise: Promise<TodoTaskItem | null> =
         taskDraft && optTaskId
           ? (async () => {
-              const token = await sharedTokenPromise;
-              if (!token) throw new GoogleApiAuthError();
+              const initialToken = await sharedTokenPromise;
+              if (!initialToken) throw new GoogleApiAuthError();
 
-              let activeListIds = taskListIds;
-              if (activeListIds[taskDraft.category].startsWith('preview-')) {
-                activeListIds = await ensureDualGoogleTaskLists(token);
-                setTaskListIds(activeListIds);
-              }
-              const listId = activeListIds[taskDraft.category];
-              const created = await createGoogleTask(
-                token,
-                listId,
-                taskDraft.category,
-                taskDraft
+              const { result: created, token } = await runWithAuthRetry(
+                initialToken,
+                async (t) => {
+                  let activeListIds = taskListIds;
+                  if (activeListIds[taskDraft.category].startsWith('preview-')) {
+                    activeListIds = await ensureDualGoogleTaskLists(t);
+                    setTaskListIds(activeListIds);
+                  }
+                  const listId = activeListIds[taskDraft.category];
+                  return createGoogleTask(
+                    t,
+                    listId,
+                    taskDraft.category,
+                    taskDraft
+                  );
+                }
               );
 
               if (deletedTempIdsRef.current.has(optTaskId)) {
@@ -2614,6 +2806,11 @@ export default function App() {
                 completedAt: toggledState ? toggledState.completedAt : created.completedAt,
               };
 
+              persistTaskMeta(created.id, {
+                subjectId: taskDraft.subjectId,
+                workType: taskDraft.workType,
+              });
+
               setTasks((prev) =>
                 prev.map((t) =>
                   t.id === optTaskId
@@ -2644,17 +2841,35 @@ export default function App() {
       const eventPromise: Promise<CalendarEventItem | null> =
         calDraft && optCalId
           ? (async () => {
-              const token = await sharedTokenPromise;
-              if (!token) throw new GoogleApiAuthError();
+              const initialToken = await sharedTokenPromise;
+              if (!initialToken) throw new GoogleApiAuthError();
 
               const resolvedTask = await taskPromise.catch(() => null);
               const linkedTaskId =
                 resolvedTask?.id ?? confirmed.rescheduleTaskId ?? calDraft.linkedTaskId;
 
-              const created = await createGoogleCalendarEvent(token, {
-                ...calDraft,
-                linkedTaskId,
-              });
+              const matchedForEvent = matchSubjectInModules(
+                `${calDraft.title} ${calDraft.description ?? ''}`,
+                modules,
+                calDraft.subjectId
+              );
+              const resolvedSubjectId =
+                calDraft.subjectId ?? matchedForEvent?.subject.id;
+              const resolvedSubjectLabel =
+                matchedForEvent?.subject.name ||
+                matchedForEvent?.subject.code ||
+                undefined;
+
+              const { result: created, token } = await runWithAuthRetry(
+                initialToken,
+                (t) =>
+                  createGoogleCalendarEvent(t, {
+                    ...calDraft,
+                    subjectId: resolvedSubjectId,
+                    subjectLabel: resolvedSubjectLabel,
+                    linkedTaskId,
+                  })
+              );
 
               if (deletedTempIdsRef.current.has(optCalId)) {
                 deletedTempIdsRef.current.delete(optCalId);
@@ -2666,18 +2881,9 @@ export default function App() {
                 return null;
               }
 
-              const matchedForEvent = matchSubjectInModules(
-                `${calDraft.title} ${calDraft.description ?? ''}`,
-                modules,
-                calDraft.subjectId
-              );
-              const resolvedSubjectLabel =
-                matchedForEvent?.subject.name ||
-                matchedForEvent?.subject.code ||
-                undefined;
-
               const reconciledEvent: CalendarEventItem = {
                 ...created,
+                subjectId: created.subjectId ?? resolvedSubjectId,
                 subjectLabel: resolvedSubjectLabel ?? created.subjectLabel,
                 workType: calDraft.workType ?? created.workType,
                 linkedTaskId: linkedTaskId ?? created.linkedTaskId,
@@ -2688,6 +2894,11 @@ export default function App() {
               );
               const targetTaskIdForCal = resolvedTask?.id ?? calDraft.linkedTaskId;
               if (targetTaskIdForCal) {
+                persistTaskMeta(targetTaskIdForCal, {
+                  subjectId: reconciledEvent.subjectId,
+                  workType: reconciledEvent.workType,
+                  calendarEventId: created.id,
+                });
                 setTasks((prev) =>
                   prev.map((t) =>
                     t.id === targetTaskIdForCal || t.calendarEventId === optCalId
@@ -2859,6 +3070,7 @@ export default function App() {
     const cls = resolveDraftClassification(cleanTitle, modules, {
       forcedCategory: draft.category,
       forcedWorkType: draft.workType,
+      explicitSubjectId: draft.subjectId,
     });
     const includeTask =
       draft.lockedContext === 'study_task' ||
@@ -3146,6 +3358,7 @@ export default function App() {
             entries={taskHistory}
             modules={modules}
             onClose={() => setIsHistoryOpen(false)}
+            onRescheduleEntry={handleRescheduleHistoryEntry}
             onDeleteEntry={handleDeleteHistoryEntry}
           />
         </Suspense>

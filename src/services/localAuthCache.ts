@@ -25,20 +25,35 @@ export function isValidStoredToken(
   );
 }
 
-export function readStoredAccessTokenSync(): string | null {
+export function readStoredTokenEntrySync(): StoredToken | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(TOKEN_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredToken>;
     if (isValidStoredToken(parsed)) {
-      return parsed.accessToken;
+      return parsed;
     }
     window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     return null;
   } catch {
     return null;
   }
+}
+
+export function readStoredAccessTokenSync(): string | null {
+  return readStoredTokenEntrySync()?.accessToken ?? null;
+}
+
+export function isStoredTokenExpiringSoon(
+  parsed: Partial<StoredToken> | null,
+  bufferMs = 8 * 60 * 1000,
+  now = Date.now()
+): boolean {
+  if (!parsed || typeof parsed.accessToken !== 'string' || typeof parsed.expiresAt !== 'number') {
+    return true;
+  }
+  return parsed.expiresAt - now <= bufferMs;
 }
 
 export function readCachedUserHint(): CachedUserHint | null {

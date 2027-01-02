@@ -70,12 +70,7 @@ export function ConfirmActionModal({
         ctx === 'exam_prep' ||
         Boolean(pending?.calendarDraft?.workType)
     );
-    setSubjectLocked(
-      Boolean(pending?.calendarDraft?.subjectId) &&
-        (ctx === 'assignment' ||
-          ctx === 'exam_prep' ||
-          Boolean(pending?.isMoreOptions))
-    );
+    setSubjectLocked(Boolean(pending?.calendarDraft?.subjectId));
   }, [pending]);
 
   const currentCategory: ChecklistCategory =
@@ -342,10 +337,16 @@ export function ConfirmActionModal({
     if (!cal || isSymbolLocked) return;
     setWorkTypeLocked(true);
     setValidationError(null);
+    const preservedSubjectId = subjectLocked
+      ? cal.subjectId
+      : cal.subjectId ?? autoContext?.matchedSubject?.id;
+    const matchedSubjectInfo = preservedSubjectId
+      ? matchSubjectInModules(`${cal.title} ${cal.description}`, modules, preservedSubjectId)
+      : null;
     const nextColorId = resolveStudyBlockColorId(
       nextWorkType,
-      autoContext?.matchedSubject,
-      autoContext?.matchedModule
+      matchedSubjectInfo?.subject ?? autoContext?.matchedSubject,
+      matchedSubjectInfo?.module ?? autoContext?.matchedModule
     );
     setDraft({
       ...draft,
@@ -353,13 +354,13 @@ export function ConfirmActionModal({
         ...cal,
         workType: nextWorkType,
         colorId: nextColorId,
-        subjectId: autoContext?.matchedSubject?.id ?? cal.subjectId,
+        subjectId: matchedSubjectInfo?.subject.id ?? preservedSubjectId,
       },
       taskDraft: task
         ? {
             ...task,
             workType: nextWorkType,
-            subjectId: autoContext?.matchedSubject?.id ?? task.subjectId,
+            subjectId: matchedSubjectInfo?.subject.id ?? preservedSubjectId ?? task.subjectId,
           }
         : undefined,
     });
