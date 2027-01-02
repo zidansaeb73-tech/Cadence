@@ -235,6 +235,13 @@ export const getAccessToken = async (): Promise<string | null> => {
     const idbToken = await loadIdbToken();
     if (idbToken) {
       cachedAccessToken = idbToken.accessToken;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(idbToken));
+        } catch {
+          // ignore storage errors
+        }
+      }
       return idbToken.accessToken;
     }
     cachedAccessToken = null;
@@ -242,6 +249,13 @@ export const getAccessToken = async (): Promise<string | null> => {
   const idbToken = await loadIdbToken();
   if (idbToken) {
     cachedAccessToken = idbToken.accessToken;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(idbToken));
+      } catch {
+        // ignore storage errors
+      }
+    }
     return idbToken.accessToken;
   }
   return null;

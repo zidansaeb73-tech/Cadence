@@ -271,7 +271,7 @@ export function ConfirmActionModal({
           : undefined,
       });
     } else if (mode === 'over_day') {
-      const targetDate = cal.date || new Date().toISOString().slice(0, 10);
+      const targetDate = cal.date || toLocalDateKey(new Date());
       setDraft({
         ...draft,
         includeCalendar: true,

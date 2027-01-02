@@ -1849,14 +1849,32 @@ export default function App() {
             t.source === 'google' &&
             Boolean(t.taskListId)
         );
-        for (const t of studyGoogleTasks) {
-          await deleteGoogleTask(token, t.taskListId!, t.id);
-        }
+        await Promise.allSettled(
+          studyGoogleTasks.map((t) => deleteGoogleTask(token, t.taskListId!, t.id))
+        );
       }
 
       const studyTaskIds = tasks
         .filter((t) => t.category === 'study_uni')
         .map((t) => t.id);
+      if (studyTaskIds.length > 0) {
+        const nextMeta = { ...taskMetaRef.current };
+        let metaChanged = false;
+        for (const id of studyTaskIds) {
+          if (id in nextMeta) {
+            delete nextMeta[id];
+            metaChanged = true;
+          }
+        }
+        if (metaChanged) {
+          taskMetaRef.current = nextMeta;
+          try {
+            window.localStorage.setItem(STORAGE_KEYS.taskMeta, JSON.stringify(nextMeta));
+          } catch {
+            // ignore storage errors
+          }
+        }
+      }
       const assignmentHistoryIds = assignments.map((a) => `assign-hist-${a.id}`);
       setModules([]);
       setAssignments([]);

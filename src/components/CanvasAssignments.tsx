@@ -232,7 +232,6 @@ export function CanvasAssignments({
   }, [assignments, tasks, taskHistory, nowMs]);
 
   const groupedOverview = useMemo(() => {
-    const nowMs = Date.now();
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
     const overdue: typeof overviewAssignments = [];
     const thisWeek: typeof overviewAssignments = [];
@@ -293,7 +292,7 @@ export function CanvasAssignments({
       });
     }
     return groups;
-  }, [overviewAssignments]);
+  }, [overviewAssignments, nowMs]);
 
   const moduleSubjects = useMemo(
     () => modules.flatMap((m) => m.subjects),
