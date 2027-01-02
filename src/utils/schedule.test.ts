@@ -371,6 +371,13 @@ test('inferEventContext uses a matching lighter shade of subject color for both 
   assert.equal(generalCtx.category, 'daily_life');
   assert.equal(generalCtx.workType, undefined);
   assert.equal(generalCtx.colorId, GENERAL_EVENT_COLOR_ID);
+
+  // Even with no modules (e.g., right after a module reset), Study and Work still match each other
+  const unmatchedStudy = inferEventContext('Study session', []);
+  const unmatchedWork = inferEventContext('Homework', []);
+  assert.equal(unmatchedStudy.colorId, unmatchedWork.colorId);
+  assert.equal(unmatchedStudy.shadeHex, unmatchedWork.shadeHex);
+  assert.notEqual(unmatchedStudy.shadeHex, getGoogleColorHex(unmatchedStudy.colorId));
 });
 
 test('parseManualCanvasJson parses generic templates and markdown-fenced JSON locally with zero hardcoded module bias', async () => {

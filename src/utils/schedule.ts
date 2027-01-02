@@ -1254,7 +1254,7 @@ export function resolveStudyBlockColorId(
   if (baseColor) {
     return baseColor;
   }
-  return workType === 'study' ? '9' : '6';
+  return '9';
 }
 
 export function getSubjectWorkHex(
