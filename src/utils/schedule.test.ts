@@ -535,7 +535,7 @@ test('calendar layout covers 6 AM to 12 AM midnight and short date formatting st
   assert.match(formatShortDueDate('2026-12-11'), /Dec\s+11/);
 });
 
-test('completed tasks stay crossed out today, reset next day, and sync into history', async () => {
+test('completed tasks stay crossed out for 24 hours since completion, then clear, and sync into history', async () => {
   const {
     isTaskVisibleInActiveList,
     syncCompletedTasksToHistory,
@@ -550,14 +550,23 @@ test('completed tasks stay crossed out today, reset next day, and sync into hist
     source: 'preview' as const,
     updatedAt: '2026-12-10T09:15:00',
   };
+  const completedWithin24hYesterday = {
+    id: 't-yest-recent',
+    title: 'Late night task',
+    completed: true,
+    completedAt: '2026-12-09T18:00:00', // 21h ago -> still visible
+    category: 'daily_life' as const,
+    source: 'preview' as const,
+    updatedAt: '2026-12-09T18:00:00',
+  };
   const completedYesterday = {
     id: 't-yest',
     title: 'Pay dorm bill',
     completed: true,
-    completedAt: '2026-12-09T18:00:00',
+    completedAt: '2026-12-09T14:59:00', // >24h ago -> hidden
     category: 'daily_life' as const,
     source: 'preview' as const,
-    updatedAt: '2026-12-09T18:00:00',
+    updatedAt: '2026-12-09T14:59:00',
   };
   const stillOpen = {
     id: 't-open',
@@ -569,6 +578,7 @@ test('completed tasks stay crossed out today, reset next day, and sync into hist
   };
 
   assert.equal(isTaskVisibleInActiveList(completedToday, now), true);
+  assert.equal(isTaskVisibleInActiveList(completedWithin24hYesterday, now), true);
   assert.equal(isTaskVisibleInActiveList(completedYesterday, now), false);
   assert.equal(isTaskVisibleInActiveList(stillOpen, now), true);
 
@@ -4035,15 +4045,15 @@ test('General Uni Life tasks can be added without assigning a day or time and st
   assert.equal(isTaskVisibleInActiveList(unscheduledDailyTask), true);
   assert.equal(unscheduledDailyTask.due, undefined);
 
-  // When completed, it stays visible today and clears on subsequent days
-  const now = new Date('2026-12-28T14:00:00');
+  // When completed, it stays visible for 24 hours since completion and clears afterward
+  const now = new Date('2026-12-28T14:30:00.000Z');
   const completedToday = {
     ...unscheduledDailyTask,
     completed: true,
     completedAt: '2026-12-28T14:15:00.000Z',
     updatedAt: '2026-12-28T14:15:00.000Z',
   };
-  const completedYesterday = {
+  const completedOver24hAgo = {
     ...unscheduledDailyTask,
     completed: true,
     completedAt: '2026-12-27T14:15:00.000Z',
@@ -4051,7 +4061,7 @@ test('General Uni Life tasks can be added without assigning a day or time and st
   };
 
   assert.equal(isTaskVisibleInActiveList(completedToday, now), true);
-  assert.equal(isTaskVisibleInActiveList(completedYesterday, now), false);
+  assert.equal(isTaskVisibleInActiveList(completedOver24hAgo, now), false);
 });
 
 test('buildHabitDateToggleWithAutoSync automatically duplicates single-date edits into next month and handles unequal Week 5', async () => {

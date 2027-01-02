@@ -1311,12 +1311,32 @@ export function CalendarOverview({
     return map;
   }, [visibleDays, eventsByDateKey]);
 
+  const [reminderNowMs, setReminderNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => setReminderNowMs(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+
   // Top header day row is strictly for Daily Uni Life reminders (never Studying & Uni or Canvas deadlines)
   const dailyTaskRemindersByDateKey = useMemo(() => {
+    const now = new Date(reminderNowMs);
     const map = new Map<string, TodoTaskItem[]>();
     for (const task of calendarTasks) {
       if (task.category !== 'daily_life') continue;
-      if (!task.due || !isTaskVisibleInActiveList(task)) continue;
+      if (!task.due || !isTaskVisibleInActiveList(task, now)) continue;
       if (isTaskAlreadyOnCalendar(task, visibleEvents)) continue;
       const dateKey = toLocalDateKey(task.due);
       const list = map.get(dateKey) ?? [];
@@ -1324,7 +1344,7 @@ export function CalendarOverview({
       map.set(dateKey, list);
     }
     return map;
-  }, [calendarTasks, visibleEvents]);
+  }, [calendarTasks, visibleEvents, reminderNowMs]);
 
   const currentRange = useMemo(
     () => getRangeForCalendarView(anchorDate, viewMode),

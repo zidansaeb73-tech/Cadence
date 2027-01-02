@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   Check,
@@ -427,21 +427,37 @@ export function DualChecklists({
 }: DualChecklistsProps) {
   const [viewMode, setViewMode] = useState<StudyViewMode>('tasks');
   const [justCompletedId, setJustCompletedId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const visibleDaily = useMemo(
-    () =>
-      tasks.filter(
-        (t) => t.category === 'daily_life' && isTaskVisibleInActiveList(t)
-      ),
-    [tasks]
-  );
-  const visibleStudy = useMemo(
-    () =>
-      tasks.filter(
-        (t) => t.category === 'study_uni' && isTaskVisibleInActiveList(t)
-      ),
-    [tasks]
-  );
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+
+  const visibleDaily = useMemo(() => {
+    const now = new Date(nowMs);
+    return tasks.filter(
+      (t) => t.category === 'daily_life' && isTaskVisibleInActiveList(t, now)
+    );
+  }, [tasks, nowMs]);
+  const visibleStudy = useMemo(() => {
+    const now = new Date(nowMs);
+    return tasks.filter(
+      (t) => t.category === 'study_uni' && isTaskVisibleInActiveList(t, now)
+    );
+  }, [tasks, nowMs]);
   const activeCount = useMemo(
     () =>
       visibleDaily.filter((t) => !t.completed).length +

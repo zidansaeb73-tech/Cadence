@@ -179,6 +179,25 @@ export function CanvasAssignments({
     onUpdateAssignmentNote(assignmentId, val.trim());
   };
 
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
+
   const { pendingAssignments, finishedAssignments, overviewAssignments } = useMemo(() => {
     const pending: CanvasAssignmentItem[] = [];
     const finished: Array<{
@@ -190,7 +209,7 @@ export function CanvasAssignments({
       isCompleted: boolean;
       statusLabel?: 'Submitted' | 'Submitted late';
     }> = [];
-    const now = new Date();
+    const now = new Date(nowMs);
 
     for (const item of assignments) {
       const completion = resolveAssignmentCompletion(item, tasks, taskHistory);
@@ -210,7 +229,7 @@ export function CanvasAssignments({
       finishedAssignments: finished,
       overviewAssignments: overview,
     };
-  }, [assignments, tasks, taskHistory]);
+  }, [assignments, tasks, taskHistory, nowMs]);
 
   const groupedOverview = useMemo(() => {
     const nowMs = Date.now();

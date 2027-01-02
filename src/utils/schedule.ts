@@ -2401,23 +2401,27 @@ export function filterOutModuleCalendarEvents<T extends { id: string }>(
   );
 }
 
+export const COMPLETED_ACTIVE_VISIBILITY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Completed tasks remain visible & crossed out through the end of the local day
- * they were checked off, then automatically clear/reset on the following day.
+ * Completed tasks remain visible & crossed out for 24 hours since completion,
+ * then automatically clear from the active list (staying archived in History).
  */
 export function isTaskVisibleInActiveList(
   task: Pick<TodoTaskItem, 'completed' | 'completedAt' | 'updatedAt'>,
   now: Date = new Date()
 ): boolean {
   if (!task.completed) return true;
-  const completedKey = toLocalDateKey(task.completedAt || task.updatedAt);
-  const todayKey = toLocalDateKey(now);
-  return completedKey === todayKey;
+  const completedIso = task.completedAt || task.updatedAt;
+  if (!completedIso) return false;
+  const completedMs = new Date(completedIso).getTime();
+  if (Number.isNaN(completedMs)) return false;
+  return now.getTime() - completedMs < COMPLETED_ACTIVE_VISIBILITY_MS;
 }
 
 /**
- * Keeps completed assignments visible in Upcoming for at least 24 hours
- * (or the same calendar day) before clearing them out into History.
+ * Keeps completed assignments visible in Upcoming for 24 hours since completion
+ * before clearing them out into History.
  */
 export function isAssignmentVisibleInUpcoming(
   completion: AssignmentCompletionStatus,
@@ -2427,9 +2431,7 @@ export function isAssignmentVisibleInUpcoming(
   if (!completion.completedAt) return true;
   const completedMs = new Date(completion.completedAt).getTime();
   if (Number.isNaN(completedMs)) return true;
-  const ageMs = now.getTime() - completedMs;
-  if (ageMs < 24 * 60 * 60 * 1000) return true;
-  return toLocalDateKey(completion.completedAt) === toLocalDateKey(now);
+  return now.getTime() - completedMs < COMPLETED_ACTIVE_VISIBILITY_MS;
 }
 
 /**
