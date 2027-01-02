@@ -395,71 +395,101 @@ const CALM_EVENT_PALETTE: Record<
   },
 };
 
-const STUDY_LIGHTER_PALETTE: Record<
+/**
+ * Lighter shade of the exact same subject hue used for both Study and Work
+ * sessions so they visually separate from scheduled Classes while matching
+ * each other (their icon differentiates Study vs Work).
+ */
+const STUDY_WORK_LIGHT_PALETTE: Record<
   string,
   { bg: string; border: string; text: string; swatch: string }
 > = {
-  '9': {
-    bg: 'bg-[#F5F8FF] dark:bg-[#151F33]',
-    border: 'border-[#CDDEFC] dark:border-[#253A63]',
-    text: 'text-[#1D4ED8] dark:text-[#C0D5FA]',
-    swatch: '#719DF3',
-  },
-  '7': {
-    bg: 'bg-[#F2FBFD] dark:bg-[#13242B]',
-    border: 'border-[#C1E9F3] dark:border-[#204552]',
-    text: 'text-[#0E7490] dark:text-[#B5E5F0]',
-    swatch: '#56BDD6',
-  },
-  '2': {
-    bg: 'bg-[#F2FBF5] dark:bg-[#132419]',
-    border: 'border-[#C4EBD1] dark:border-[#214830]',
-    text: 'text-[#1D6337] dark:text-[#BAE8C9]',
-    swatch: '#6AD08F',
-  },
-  '10': {
-    bg: 'bg-[#F7FCF0] dark:bg-[#192411]',
-    border: 'border-[#D7EDB4] dark:border-[#32461D]',
-    text: 'text-[#3F6212] dark:text-[#CAE89C]',
-    swatch: '#9AD04A',
-  },
-  '3': {
-    bg: 'bg-[#F8F5FE] dark:bg-[#201730]',
-    border: 'border-[#DFD2FD] dark:border-[#3D2A60]',
-    text: 'text-[#5B21B6] dark:text-[#D8C7FC]',
-    swatch: '#A78BFA',
-  },
-  '5': {
-    bg: 'bg-[#FEFBF0] dark:bg-[#251E11]',
-    border: 'border-[#F4E3AD] dark:border-[#4A3D1B]',
-    text: 'text-[#854D0E] dark:text-[#F1DC9E]',
-    swatch: '#E2B743',
-  },
-  '6': {
-    bg: 'bg-[#FFF7F2] dark:bg-[#2A1911]',
-    border: 'border-[#F9D8C2] dark:border-[#542E1B]',
-    text: 'text-[#9A3412] dark:text-[#F6CCA9]',
-    swatch: '#F5935B',
-  },
-  '4': {
-    bg: 'bg-[#FEF6FA] dark:bg-[#2A1420]',
-    border: 'border-[#F8D4E6] dark:border-[#52223A]',
-    text: 'text-[#9D174D] dark:text-[#F6C4DC]',
-    swatch: '#EE78AE',
-  },
   '1': {
-    bg: 'bg-[#F4F5FE] dark:bg-[#191A2E]',
-    border: 'border-[#D7DAFB] dark:border-[#2F325C]',
-    text: 'text-[#3B3499] dark:text-[#C9CEFA]',
+    bg: 'bg-[#F7F8FE] dark:bg-[#2F315A]',
+    border: 'border-[#D9DCFC] dark:border-[#686CB8]',
+    text: 'text-[#3B3496] dark:text-[#ECEEFE]',
     swatch: '#818CF8',
   },
+  '2': {
+    bg: 'bg-[#F5FBF7] dark:bg-[#224730]',
+    border: 'border-[#C7EBD4] dark:border-[#498C62]',
+    text: 'text-[#1B6638] dark:text-[#E1F7E8]',
+    swatch: '#4ADE80',
+  },
+  '3': {
+    bg: 'bg-[#FAF7FF] dark:bg-[#3E2C5E]',
+    border: 'border-[#E3D5FE] dark:border-[#805EC0]',
+    text: 'text-[#5B28AB] dark:text-[#F2EBFF]',
+    swatch: '#A78BFA',
+  },
+  '4': {
+    bg: 'bg-[#FEF7FA] dark:bg-[#4F263C]',
+    border: 'border-[#F9D7E7] dark:border-[#A44D7B]',
+    text: 'text-[#9D2456] dark:text-[#FDE8F2]',
+    swatch: '#F472B6',
+  },
+  '5': {
+    bg: 'bg-[#FFFCF3] dark:bg-[#493C1E]',
+    border: 'border-[#F5E4AE] dark:border-[#9B7F36]',
+    text: 'text-[#854D0E] dark:text-[#FBF2D4]',
+    swatch: '#EAB308',
+  },
+  '6': {
+    bg: 'bg-[#FFF8F4] dark:bg-[#523020]',
+    border: 'border-[#FADBC7] dark:border-[#A75F3B]',
+    text: 'text-[#9A3412] dark:text-[#FDEBE0]',
+    swatch: '#FB923C',
+  },
+  '7': {
+    bg: 'bg-[#F4FCFD] dark:bg-[#224754]',
+    border: 'border-[#C5EAF3] dark:border-[#458B9F]',
+    text: 'text-[#16708B] dark:text-[#E0F6FA]',
+    swatch: '#22D3EE',
+  },
+  '8': {
+    bg: 'bg-[#F8F9FA] dark:bg-[#323742]',
+    border: 'border-[#E3E5EA] dark:border-[#60687B]',
+    text: 'text-[#3F4450] dark:text-[#F0F2F5]',
+    swatch: '#94A3B8',
+  },
+  '9': {
+    bg: 'bg-[#F6F9FF] dark:bg-[#273B61]',
+    border: 'border-[#D1E1FD] dark:border-[#527AC4]',
+    text: 'text-[#2549A8] dark:text-[#E7F0FE]',
+    swatch: '#60A5FA',
+  },
+  '10': {
+    bg: 'bg-[#F9FDF4] dark:bg-[#314720]',
+    border: 'border-[#D9EEB6] dark:border-[#69913F]',
+    text: 'text-[#43651B] dark:text-[#EAF7D6]',
+    swatch: '#84CC16',
+  },
+  '11': {
+    bg: 'bg-[#FEF6F6] dark:bg-[#4F2B2E]',
+    border: 'border-[#F2D3D3] dark:border-[#9E4F55]',
+    text: 'text-[#8F2828] dark:text-[#FCE3E3]',
+    swatch: '#E05252',
+  },
   default: {
-    bg: 'bg-[#F5F8FF] dark:bg-[#151F33]',
-    border: 'border-[#CDDEFC] dark:border-[#253A63]',
-    text: 'text-[#1D4ED8] dark:text-[#C0D5FA]',
-    swatch: '#719DF3',
+    bg: 'bg-[#F6F9FF] dark:bg-[#273B61]',
+    border: 'border-[#D1E1FD] dark:border-[#527AC4]',
+    text: 'text-[#2549A8] dark:text-[#E7F0FE]',
+    swatch: '#60A5FA',
   },
 };
+
+function isStudyOrWorkSymbol(kind: EventSymbolKind): boolean {
+  return kind === 'study' || kind === 'work';
+}
+
+function getEventPalette(
+  colorId: string | undefined,
+  useLightShade: boolean
+): { bg: string; border: string; text: string; swatch: string } {
+  const map = useLightShade ? STUDY_WORK_LIGHT_PALETTE : CALM_EVENT_PALETTE;
+  const key = colorId ?? 'default';
+  return map[key] ?? map.default;
+}
 
 function formatHourLabel(hour24: number): string {
   if (hour24 === 24) return '11:59 PM';
@@ -1761,10 +1791,12 @@ export function CalendarOverview({
       </div>
 
       {placementDraft && (() => {
-        const placementPalette =
-          placementDraft.workType === 'study'
-            ? STUDY_LIGHTER_PALETTE[placementDraft.colorId] ?? STUDY_LIGHTER_PALETTE.default
-            : CALM_EVENT_PALETTE[placementDraft.colorId] ?? CALM_EVENT_PALETTE['8'];
+        const placementIsStudyOrWork =
+          placementDraft.workType === 'study' || placementDraft.workType === 'assignment';
+        const placementPalette = getEventPalette(
+          placementDraft.colorId,
+          placementIsStudyOrWork
+        );
         const placementSymbolKind: EventSymbolKind =
           placementDraft.workType === 'assignment'
             ? 'work'
@@ -2110,9 +2142,11 @@ export function CalendarOverview({
                           });
                         const activePlacement = dragContextRef.current?.placement ?? placementDraft;
                         const dragPalette = activePlacement
-                          ? activePlacement.workType === 'study'
-                            ? STUDY_LIGHTER_PALETTE[activePlacement.colorId] ?? STUDY_LIGHTER_PALETTE.default
-                            : CALM_EVENT_PALETTE[activePlacement.colorId] ?? CALM_EVENT_PALETTE['8']
+                          ? getEventPalette(
+                              activePlacement.colorId,
+                              activePlacement.workType === 'study' ||
+                                activePlacement.workType === 'assignment'
+                            )
                           : null;
                         return (
                           <div
@@ -2176,12 +2210,10 @@ export function CalendarOverview({
                       (() => {
                         const { event: dragEv, startMin, endMin } = eventDragPreview;
                         const evDisplay = resolveEventDisplay(dragEv, modules, calendarTasks);
-                        const isStudyTint = evDisplay.symbolKind === 'study';
-                        const dragPalette = isStudyTint
-                          ? STUDY_LIGHTER_PALETTE[dragEv.colorId ?? 'default'] ??
-                            STUDY_LIGHTER_PALETTE.default
-                          : CALM_EVENT_PALETTE[dragEv.colorId ?? 'default'] ??
-                            CALM_EVENT_PALETTE.default;
+                        const dragPalette = getEventPalette(
+                          dragEv.colorId,
+                          isStudyOrWorkSymbol(evDisplay.symbolKind)
+                        );
                         const totalMin = GRID_END_MIN - GRID_START_MIN;
                         const topPct = ((startMin - GRID_START_MIN) / totalMin) * 100;
                         const heightPct = ((endMin - startMin) / totalMin) * 100;
@@ -2258,10 +2290,10 @@ export function CalendarOverview({
                           });
                         const colorId = pinnedDraftClass?.colorId ?? '8';
                         const activeWorkType = pinnedDraftClass?.workType;
-                        const palette =
-                          activeWorkType === 'study'
-                            ? STUDY_LIGHTER_PALETTE[colorId] ?? STUDY_LIGHTER_PALETTE.default
-                            : CALM_EVENT_PALETTE[colorId] ?? CALM_EVENT_PALETTE['8'];
+                        const palette = getEventPalette(
+                          colorId,
+                          activeWorkType === 'study' || activeWorkType === 'assignment'
+                        );
                         const draftSymbolKind: EventSymbolKind =
                           activeWorkType === 'assignment'
                             ? 'work'
@@ -2363,10 +2395,11 @@ export function CalendarOverview({
                             isDayView,
                           });
                         const colorId = externalDraftPreview.colorId ?? '8';
-                        const palette =
-                          externalDraftPreview.workType === 'study'
-                            ? STUDY_LIGHTER_PALETTE[colorId] ?? STUDY_LIGHTER_PALETTE.default
-                            : CALM_EVENT_PALETTE[colorId] ?? CALM_EVENT_PALETTE['8'];
+                        const palette = getEventPalette(
+                          colorId,
+                          externalDraftPreview.workType === 'study' ||
+                            externalDraftPreview.workType === 'assignment'
+                        );
                         return (
                           <div
                             data-testid="calendar-external-draft"
@@ -2425,12 +2458,10 @@ export function CalendarOverview({
                         submissionAssignments,
                         taskHistory
                       );
-                      const isStudyTint = evDisplay.symbolKind === 'study';
-                      const palette = isStudyTint
-                        ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
-                          STUDY_LIGHTER_PALETTE.default
-                        : CALM_EVENT_PALETTE[ev.colorId ?? 'default'] ??
-                          CALM_EVENT_PALETTE.default;
+                      const palette = getEventPalette(
+                        ev.colorId,
+                        isStudyOrWorkSymbol(evDisplay.symbolKind)
+                      );
                       const widthPct = 100 / pos.colCount;
                       const leftPct = pos.colIndex * widthPct;
                       const isSplitCol = !isDayView && pos.colCount >= 2;
@@ -2730,12 +2761,10 @@ export function CalendarOverview({
           submissionAssignments,
           taskHistory
         );
-        const selPalette =
-          selDisplay.symbolKind === 'study'
-            ? STUDY_LIGHTER_PALETTE[selectedEvent.colorId ?? 'default'] ??
-              STUDY_LIGHTER_PALETTE.default
-            : CALM_EVENT_PALETTE[selectedEvent.colorId ?? 'default'] ??
-              CALM_EVENT_PALETTE.default;
+        const selPalette = getEventPalette(
+          selectedEvent.colorId,
+          isStudyOrWorkSymbol(selDisplay.symbolKind)
+        );
         return (
         <div
           key={selectedEvent.id}
@@ -3006,12 +3035,10 @@ export function CalendarOverview({
             taskHistory
           );
           const posStyle = getHoverCardStyle(hoveredPreview.rect);
-          const palette =
-            evDisplay.symbolKind === 'study'
-              ? STUDY_LIGHTER_PALETTE[ev.colorId ?? 'default'] ??
-                STUDY_LIGHTER_PALETTE.default
-              : CALM_EVENT_PALETTE[ev.colorId ?? 'default'] ??
-                CALM_EVENT_PALETTE.default;
+          const palette = getEventPalette(
+            ev.colorId,
+            isStudyOrWorkSymbol(evDisplay.symbolKind)
+          );
           return createPortal(
             <div
               key={ev.id}
@@ -3062,10 +3089,7 @@ export function CalendarOverview({
           const isStudy = pinnedDraftClass.isStudy;
           const activeWorkType = pinnedDraftClass.workType ?? 'study';
           const colorId = pinnedDraftClass.colorId;
-          const palette =
-            isStudy && activeWorkType === 'study'
-              ? STUDY_LIGHTER_PALETTE[colorId] ?? STUDY_LIGHTER_PALETTE.default
-              : CALM_EVENT_PALETTE[colorId] ?? CALM_EVENT_PALETTE['8'];
+          const palette = getEventPalette(colorId, isStudy);
           const headerSymbolKind: EventSymbolKind = isStudy
             ? activeWorkType === 'assignment'
               ? 'work'

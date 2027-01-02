@@ -1221,33 +1221,26 @@ export function matchSubjectInModules(
 
 export const GENERAL_EVENT_COLOR_ID = '8';
 
-const STUDY_LIGHTER_COLOR_MAP: Record<string, string> = {
-  '9': '7',  // Cobalt Blue -> Sky Blue
-  '7': '7',  // Peacock Sky -> Sky Blue (paired with lighter tint in UI)
-  '10': '2', // Emerald -> Light Sage Green
-  '2': '2',  // Sage -> Sage (paired with lighter tint in UI)
-  '3': '3',  // Grape -> Purple (paired with lighter tint in UI)
-  '1': '1',  // Lavender -> Lavender
-  '6': '5',  // Tangerine -> Light Gold
-  '5': '5',  // Banana -> Gold
-  '11': '4', // Crimson -> Light Coral
-  '4': '4',  // Flamingo -> Coral
-  '8': '7',  // Graphite -> Sky Blue
+const LIGHT_GOOGLE_COLOR_HEX: Record<string, string> = {
+  '1': '#818CF8', // Indigo (light)
+  '2': '#4ADE80', // Green (light)
+  '3': '#A78BFA', // Purple (light)
+  '4': '#F472B6', // Rose (light)
+  '5': '#EAB308', // Gold (light)
+  '6': '#FB923C', // Orange (light)
+  '7': '#22D3EE', // Cyan (light)
+  '8': '#94A3B8', // Slate (light)
+  '9': '#60A5FA', // Blue (light)
+  '10': '#84CC16', // Lime (light)
+  '11': '#E05252', // Crimson (light, non-exam fallback)
 };
 
-const LIGHT_SHADE_HEX_BY_COLOR_ID: Record<string, string> = {
-  '9': '#78A6F5',  // Lighter Blue
-  '6': '#F3A073',  // Lighter Orange
-  '2': '#72CF94',  // Lighter Green
-  '3': '#B594F5',  // Lighter Purple
-  '5': '#E2C058',  // Lighter Gold
-  '7': '#6AC4DC',  // Lighter Cyan
-  '4': '#EC88B7',  // Lighter Rose
-  '10': '#A7CF64', // Lighter Lime
-  '1': '#9490F0',  // Lighter Indigo
-  '8': '#94A3B8',  // Lighter Slate
-  '11': '#DF8888', // Lighter Crimson
-};
+export function getLightGoogleColorHex(colorId?: string): string {
+  if (colorId && LIGHT_GOOGLE_COLOR_HEX[colorId]) {
+    return LIGHT_GOOGLE_COLOR_HEX[colorId];
+  }
+  return LIGHT_GOOGLE_COLOR_HEX['9'];
+}
 
 export function resolveStudyBlockColorId(
   workType: StudyWorkType,
@@ -1258,16 +1251,10 @@ export function resolveStudyBlockColorId(
     return '11';
   }
   const baseColor = subject?.colorId ?? module?.colorId;
-  if (workType === 'study') {
-    if (baseColor) {
-      return STUDY_LIGHTER_COLOR_MAP[baseColor] ?? '7';
-    }
-    return '7';
-  }
   if (baseColor) {
     return baseColor;
   }
-  return '6';
+  return workType === 'study' ? '9' : '6';
 }
 
 export function getSubjectWorkHex(
@@ -1279,8 +1266,8 @@ export function getSubjectWorkHex(
     return '#B42323';
   }
   const baseColor = subject?.colorId ?? module?.colorId ?? '9';
-  if (workType === 'study') {
-    return LIGHT_SHADE_HEX_BY_COLOR_ID[baseColor] ?? '#7FA7DB';
+  if (workType === 'study' || workType === 'assignment') {
+    return getLightGoogleColorHex(baseColor);
   }
   return getGoogleColorHex(baseColor);
 }
@@ -1300,7 +1287,8 @@ const ACADEMIC_CONTEXT_RE =
 
 /**
  * Automatically infers checklist category, work type, matched module/subject,
- * and correlated subject shade (lighter shade for studying, full shade for work/submissions, crimson for tests).
+ * and subject color (keeping the exact subject colorId, a lighter shade of that
+ * same color for both study and work, and crimson for tests).
  */
 export function inferEventContext(
   text: string,

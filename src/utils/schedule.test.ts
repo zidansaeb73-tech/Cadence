@@ -323,8 +323,13 @@ test('filterOutModuleCalendarEvents removes module blocks while keeping personal
   );
 });
 
-test('inferEventContext automatically assigns lighter study shade, full assignment color, and crimson for exams', async () => {
-  const { GENERAL_EVENT_COLOR_ID, getSubjectWorkHex, inferEventContext } = await import('./schedule');
+test('inferEventContext uses a matching lighter shade of subject color for both study and assignment, and crimson for exams', async () => {
+  const {
+    GENERAL_EVENT_COLOR_ID,
+    getGoogleColorHex,
+    getSubjectWorkHex,
+    inferEventContext,
+  } = await import('./schedule');
   const modules = [
     {
       id: 'mod-1',
@@ -342,16 +347,20 @@ test('inferEventContext automatically assigns lighter study shade, full assignme
   assert.equal(studyCtx.category, 'study_uni');
   assert.equal(studyCtx.workType, 'study');
   assert.equal(studyCtx.matchedSubject?.id, 'sub-math');
-  assert.equal(studyCtx.colorId, '7'); // Lighter blue shade of '9'
-  assert.notEqual(
-    getSubjectWorkHex('study', modules[0].subjects[1], modules[0]),
-    getSubjectWorkHex('assignment', modules[0].subjects[1], modules[0])
+  assert.equal(studyCtx.colorId, '9'); // Same subject colorId for study
+  const studyHex = getSubjectWorkHex('study', modules[0].subjects[1], modules[0]);
+  const workHex = getSubjectWorkHex('assignment', modules[0].subjects[1], modules[0]);
+  assert.equal(studyHex, workHex); // Study and Work match each other
+  assert.notEqual(studyHex, getGoogleColorHex('9')); // Lighter shade distinct from classes
+  assert.equal(
+    getSubjectWorkHex('submission', modules[0].subjects[1], modules[0]),
+    getGoogleColorHex('9')
   );
 
   const assignCtx = inferEventContext('CS 301 Lab 4 assignment', modules);
   assert.equal(assignCtx.category, 'study_uni');
   assert.equal(assignCtx.workType, 'assignment');
-  assert.equal(assignCtx.colorId, '9'); // Full subject color for assignment
+  assert.equal(assignCtx.colorId, '9'); // Same subject colorId for assignment
 
   const examCtx = inferEventContext('MATH 240 Midterm Exam', modules);
   assert.equal(examCtx.category, 'study_uni');
